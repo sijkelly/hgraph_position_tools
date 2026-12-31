@@ -12,6 +12,8 @@ th:first-child { padding-left: 12px; text-align: left; }
 thead th { font-size: 12px; font-weight: 500; color: #a3b3bd; }
 tbody tr, tfoot tr { border-top: 1px solid #2b3942; }
 small { display: block; font-weight: 400; color: #a3b3bd; }
+#limits { margin-bottom: 16px; }
+summary { cursor: pointer; padding: 6px 0; }
 .up { color: #7fd6a0; }
 .down { color: #ff9c8f; }
 .none { color: #95a6b0; }

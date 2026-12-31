@@ -17,7 +17,7 @@ EXAMPLES = Path(__file__).parents[1] / "examples"
 
 @pytest.fixture
 def book_files(tmp_path):
-    for name in ("deals.jsonl", "lots.json", "risk.jsonl"):
+    for name in ("deals.jsonl", "lots.json", "risk.jsonl", "limits.json"):
         shutil.copy(EXAMPLES / name, tmp_path / name)
     return tmp_path
 
@@ -27,7 +27,11 @@ def port(book_files):
     def shown(asked, _user_id):
         warning = book_files / "warning"
         deals, lots, risk = (book_files / name for name in ("deals.jsonl", "lots.json", "risk.jsonl"))
-        found = figures(deals, lots, date(2026, 12, 31), asked, "OMS Book", read_risks(risk).latest())
+        limits = book_files / "limits.json"
+        risks = read_risks(risk).latest()
+        found = figures(
+            deals, lots, date(2026, 12, 31), asked, "OMS Book", risks, limits_file=limits if limits.exists() else None
+        )
         return {**found, "warning": warning.read_text() if warning.exists() else ""}
 
     server = make_server(0, shown)
@@ -67,6 +71,29 @@ def test_profit_is_added_up_with_a_total_that_says_what_is_missing(page):
     total = page.get_by_role("row", name="All in USD")
     expect(total).to_contain_text("without 1 waiting for the ETRM")
     expect(total.get_by_role("cell").first).to_have_text("+81,550")
+
+
+def test_limits_that_are_close_or_reached_stand_out_on_every_page(page):
+    limits = page.get_by_role("region", name="Limits on delta")
+    urgent = limits.get_by_role("table", name="Limits to look at").get_by_role("row")
+    expect(urgent).to_have_count(3)
+    expect(urgent.nth(1)).to_contain_text("TRADER ONEFeb 27+8.78 lots108%Reached")
+    expect(urgent.nth(2)).to_contain_text("Whole bookFeb 27+8.710 lots87%Close")
+    expect(limits).to_contain_text("A limit may be closer than it looks")
+    expect(limits).to_contain_text("No limit is set for NG_HH_GD, PJM_WH_RT, PJM_WH_RT Peak.")
+    within = limits.get_by_role("table", name="Within the limit")
+    expect(within).to_be_hidden()
+    limits.get_by_text("within the limit, as far as is known").click()
+    expect(within).to_be_visible()
+
+
+def test_without_a_limits_file_nothing_is_said_of_limits(page, book_files):
+    limits = page.get_by_role("region", name="Limits on delta")
+    expect(limits).to_be_visible()
+    (book_files / "limits.json").unlink()
+    page.reload()
+    expect(page.get_by_role("table", name="Position", exact=True)).to_be_visible()
+    expect(limits).to_be_hidden()
 
 
 def test_what_is_not_in_the_position_is_named(page):

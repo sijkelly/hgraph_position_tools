@@ -1,0 +1,5 @@
+[
+  {"underlying": "NG_NYMEX", "unit": "lots", "each_month": 6, "months": {"2027-02": 10}},
+  {"underlying": "WTI_NYMEX", "unit": "lots", "each_month": 10},
+  {"trader": "TRADER ONE", "underlying": "NG_NYMEX", "unit": "lots", "each_month": 8}
+]

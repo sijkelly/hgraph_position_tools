@@ -26,7 +26,7 @@ _PAGES = {
     "/page.css": ("page.css", "text/css; charset=utf-8"),
     **{
         f"/{name}": (name, "text/javascript; charset=utf-8")
-        for name in ("page.js", "elements.js", "pages.js", "pivot.js")
+        for name in ("page.js", "elements.js", "limits.js", "pages.js", "pivot.js")
     },
 }
 

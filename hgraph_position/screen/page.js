@@ -1,15 +1,17 @@
 // Draws what the server has worked out. No sums here: they are in pivot.py, with tests.
 import { find, make } from "./elements.js";
+import { showLimits } from "./limits.js";
 import { load } from "./pages.js";
 import { asked, showPosition, startPages } from "./pivot.js";
 
 const EVERY = 5000;
 
-function show({ position, left_out, risk_as_of, sees = "", warning = "" }) {
+function show({ position, left_out, risk_as_of, sees = "", warning = "", limits = null }) {
   find("sees").hidden = sees === "";
   find("sees").textContent = `Only the deals of ${sees}`;
   find("warning").textContent = warning;
   showPosition(position, risk_as_of);
+  showLimits(limits);
   const items = left_out.map(({ reference, reason }) => make("li", { text: `${reference}: ${reason}` }));
   find("left-out").querySelector("ul").replaceChildren(...items);
   find("left-out").hidden = items.length === 0;
