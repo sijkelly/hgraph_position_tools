@@ -7,10 +7,10 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-kafka = ["kafka-python>=3.0"]
+kafka = ["kafka-python>=3.0", "hgraph-position-tools[sign-in]"]
 # From the platform's own repository, at one commit.  To move to a newer one, change it here
 sign-in = [
-    "hgraph-sign-in @ git+https://github.com/sijkelly/hgraph_platform_tools@6c13bb80143822614a197503af68a0b6a479cdf8#subdirectory=hgraph_sign_in",
+    "hgraph-sign-in @ git+https://github.com/sijkelly/hgraph_platform_tools@b43797658df1fcf0f634e1afb3b7f4051d948ced#subdirectory=hgraph_sign_in",
 ]
 dev = ["hgraph-position-tools[kafka,sign-in]", "black>=24", "mypy>=1.10", "playwright>=1.50", "pytest>=8"]
 

@@ -111,12 +111,23 @@ def _serve(options: argparse.Namespace) -> int:
     feeds = []
     received = Risks()
     if options.kafka:
+        try:
+            from hgraph_sign_in.kafka import kafka_sign_in
+
+            # Now, as no later try would put the settings right
+            connection = {"bootstrap_servers": options.kafka.split(","), **kafka_sign_in(options.kafka)}
+        except ImportError:
+            print('Kafka is not installed: pip install "hgraph-position-tools[kafka]"', file=sys.stderr)
+            return 1
+        except RuntimeError as exc:
+            print(f"Kafka is not set up: {exc}", file=sys.stderr)
+            return 1
         options.deals.touch()
-        feeds.append(Feed(lambda: kafka_topic(options.kafka, options.topic), Journal(options.deals).add))
+        feeds.append(Feed(lambda: kafka_topic(connection, options.topic), Journal(options.deals).add))
     if options.risk_topic:
         # Not kept in a file: a restart reads the topic again, and old revaluations are of no use
         feeds.append(
-            Feed(lambda: kafka_topic(options.kafka, options.risk_topic), received.add, what="risk and profit figures")
+            Feed(lambda: kafka_topic(connection, options.risk_topic), received.add, what="risk and profit figures")
         )
     for feed in feeds:
         feed.start()
@@ -165,7 +176,11 @@ def main(arguments: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--listen", default="127.0.0.1", metavar="ADDRESS", help="Listen here (default: this computer)")
     parser.add_argument("--book-field", default="", help="Which of a deal's extraFields is its book, to group by it")
-    parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
+    parser.add_argument(
+        "--kafka",
+        metavar="HOST:PORT",
+        help="Receive deals from here and add them to the deals file (see the README for how to sign in to it)",
+    )
     parser.add_argument("--topic", help="The Kafka topic the deals arrive on")
     risk = parser.add_mutually_exclusive_group()
     risk.add_argument("--risk", type=Path, help="The ETRM's risk and profit of each deal, one JSON message a line")
