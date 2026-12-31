@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["black>=24", "mypy>=1.10", "pytest>=8"]
+dev = ["black>=24", "mypy>=1.10", "playwright>=1.50", "pytest>=8"]
 
 [project.scripts]
 hgraph-position = "hgraph_position.cli:main"
