@@ -51,7 +51,8 @@ function draw(table, { months, lines, cell, unit, foot = [] }) {
   table.replaceChildren(make("thead", {}, head), make("tbody", {}, ...rows), make("tfoot", {}, ...foot));
 }
 
-function show({ months, position, profit, totals, left_out }) {
+function show({ months, position, profit, totals, left_out, warning = "" }) {
+  find("warning").textContent = warning;
   draw(find("position"), { months, lines: position, cell: amount, unit: (line) => line.unit });
   const foot = totals.map(({ currency, profit: total, missing }) => {
     const label = make("th", { text: `All in ${currency}`, scope: "row" });
@@ -76,6 +77,7 @@ async function refresh() {
   }
   // Old figures are hidden, so that nobody trades on them
   find("figures").hidden = problem !== "";
+  find("warning").hidden = problem !== "" || find("warning").textContent === "";
   find("problem").hidden = problem === "";
   find("problem").textContent = problem;
   if (!problem) find("updated").textContent = `Updated ${new Date().toLocaleTimeString("en-GB")}`;

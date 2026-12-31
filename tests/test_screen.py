@@ -26,7 +26,9 @@ def book_files(tmp_path):
 @pytest.fixture
 def port(book_files):
     def shown():
-        return figures(book_files / "deals.jsonl", book_files / "prices.json", date(2026, 12, 31))
+        warning = book_files / "warning"
+        found = figures(book_files / "deals.jsonl", book_files / "prices.json", date(2026, 12, 31))
+        return {**found, "warning": warning.read_text() if warning.exists() else ""}
 
     server = make_server(0, shown)
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
@@ -82,6 +84,14 @@ def test_a_problem_hides_the_old_figures_until_it_is_put_right(page, book_files)
     expect(page.get_by_role("table").first).to_be_hidden()
     prices.write_text(good)
     expect(page.get_by_role("table").first).to_be_visible(timeout=8000)
+
+
+def test_a_warning_shows_beside_the_figures(page, book_files):
+    expect(page.get_by_role("table").first).to_be_visible()
+    expect(page.get_by_role("status")).to_be_hidden()
+    (book_files / "warning").write_text("New deals are not arriving")
+    expect(page.get_by_role("status")).to_have_text("New deals are not arriving", timeout=8000)
+    expect(page.get_by_role("table").first).to_be_visible()
 
 
 def test_a_name_from_a_deal_is_never_run_as_code(page, book_files):

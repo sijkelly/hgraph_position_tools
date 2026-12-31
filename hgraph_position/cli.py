@@ -7,12 +7,15 @@ import argparse
 import json
 import sys
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Sequence
 
 from hgraph_position.book import book, totals
 from hgraph_position.deals import Deal, LeftOut, read_deals
+from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grids
+from hgraph_position.journal import Journal
 from hgraph_position.prices import Price, read_prices
 from hgraph_position.server import make_server
 
@@ -20,7 +23,15 @@ __all__ = ("figures", "main")
 
 
 def _read(deals: Path, prices: Path) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], dict[str, Price]]:
-    return *read_deals(deals.read_text().splitlines()), read_prices(json.loads(prices.read_text()))
+    found = deals.stat()
+    return *_read_deals(deals, found.st_mtime_ns, found.st_size), read_prices(json.loads(prices.read_text("utf-8")))
+
+
+@lru_cache(maxsize=1)
+def _read_deals(path: Path, _changed_at: int, _size: int) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
+    """Read the file only when it has changed, since it grows with every deal."""
+    # Not splitlines, which also splits at characters that a name may hold
+    return read_deals(path.read_text("utf-8", errors="replace").split("\n"))
 
 
 def figures(deals_file: Path, prices_file: Path, day: date | None = None) -> dict[str, Any]:
@@ -30,12 +41,25 @@ def figures(deals_file: Path, prices_file: Path, day: date | None = None) -> dic
 
 
 def _serve(options: argparse.Namespace) -> int:
-    with make_server(options.serve, lambda: figures(options.deals, options.prices, options.as_of)) as server:
+    feed = None
+    if options.kafka:
+        options.deals.touch()
+        feed = Feed(lambda: kafka_topic(options.kafka, options.topic), Journal(options.deals).add)
+        feed.start()
+
+    def shown() -> dict[str, Any]:
+        warning = feed.warning if feed else ""  # before the deals are read, so that it is never too hopeful
+        return {**figures(options.deals, options.prices, options.as_of), "warning": warning}
+
+    with make_server(options.serve, shown) as server:
         print(f"Open http://localhost:{server.server_port} (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if feed:
+                feed.stop()
     return 0
 
 
@@ -45,14 +69,18 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--prices", type=Path, required=True, help="JSON file of what each underlying is worth")
     parser.add_argument("--as-of", type=date.fromisoformat, help="Day to work it out for (default: today)")
     parser.add_argument("--serve", type=int, metavar="PORT", help="Show it at this port on this computer instead")
+    parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
+    parser.add_argument("--topic", help="The Kafka topic the deals arrive on")
     options = parser.parse_args(arguments)
+    if bool(options.kafka) != bool(options.topic) or (options.kafka and options.serve is None):
+        parser.error("--kafka, --topic and --serve go together")
+    if options.serve is not None:
+        return _serve(options)
     try:
         deals, left_out, prices = _read(options.deals, options.prices)
     except (OSError, ValueError) as exc:
         print(f"Could not read the files: {exc}", file=sys.stderr)
         return 1
-    if options.serve is not None:
-        return _serve(options)
 
     rows = book(deals, prices, f"{options.as_of or date.today():%Y-%m}")
     print(f"{'Underlying':<24}{'Month':<9}{'Position':>14} {'Unit':<7}{'Price':>10}{'Profit':>14}")

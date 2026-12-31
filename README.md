@@ -8,8 +8,8 @@ from the client's request to execution and then hands it off.
 ## What it does today
 
 It reads deals and prices from files and shows two grids in a browser: the position in lots, and the profit or loss.
-Underlyings are down the side and 12 months run across. There is no live feed yet: it reads the files again every few
-seconds.
+Underlyings are down the side and 12 months run across. It reads the files again every few seconds, and can keep the
+deals file up to date from Kafka.
 
 ```bash
 uv sync --python 3.12 --extra dev
@@ -28,7 +28,30 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
 - The latest version of a deal counts, repeats are ignored and a cancelled deal is gone.
 - Months that are over are left out. Different units and currencies are never added together.
 
+## Receiving deals live
+
+```bash
+uv run --no-sync hgraph-position --deals book.jsonl --prices prices.json --serve 8020 \
+  --kafka localhost:9092 --topic etrm.deals
+```
+
+**The ETRM side publishes each deal once it has processed it**: booked, changed or cancelled there, wherever it was
+first entered. Each is one JSON message in the form above. It must hold the deal's whole terms, with the same
+`reference` every time and a higher `version` after each change. That is a job for whatever already takes deals out of
+the customer's ETRM. Do not use the topic the order management system sends its trades *to* the ETRM on: those have not
+been processed yet, and the ETRM may refuse them.
+
+- Every message is added to the deals file as it came, with all its details, before it is counted. Topics only keep
+  messages for a while; that file is the book, so back it up.
+- After a restart it reads the topic from its start and skips what it holds, so nothing is missed that the topic still
+  has. The first time, the topic must hold the whole book, or the deals file must start with it.
+- If deals stop arriving, the screen says so and keeps showing the last figures.
+- It takes no broker sign-in or encryption yet, so the broker must be on a private network.
+- Only one copy may write to a deals file.
+
 ## Not covered yet
+
+- Risk figures such as delta, gamma and vega
 
 - Options: named as left out
 - Peak and off-peak power over more than one month: named as left out
@@ -39,5 +62,5 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `book.py` works out the figures, `grid.py` lays them out, `server.py` and `screen/` show them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `book.py` works out the figures, `grid.py` lays them out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |
