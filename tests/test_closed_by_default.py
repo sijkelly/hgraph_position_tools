@@ -21,7 +21,7 @@ def _addresses():
     """Every text in the server's code that could be an address."""
     found = set(server._PAGES)
     for module in (server, sign_in):
-        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        tree = ast.parse(Path(str(module.__file__)).read_text(encoding="utf-8"))
         texts = {
             node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
         }
