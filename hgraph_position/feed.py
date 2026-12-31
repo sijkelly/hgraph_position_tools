@@ -1,0 +1,127 @@
+"""
+Keeps receiving deals from a Kafka topic, on a background thread.
+
+The topic is read from its start every time, and what is already held is skipped.  So nothing is missed after a
+restart, and nothing here can take a message away from whatever else reads the topic.
+"""
+
+import logging
+import threading
+import time
+from typing import Any, Callable, Protocol
+
+__all__ = ("Feed", "Topic", "kafka_topic")
+
+logger = logging.getLogger(__name__)
+
+_CHECK_SECONDS = 5.0
+_KAFKA_TIMEOUT_MS = 10_000
+
+
+class Topic(Protocol):
+    def poll(self) -> list[bytes]:
+        """Wait up to about half a second for messages."""
+
+    def is_read(self) -> bool:
+        """Say whether everything sent so far has been polled.  Raises if the topic cannot be reached."""
+
+    def close(self) -> None: ...
+
+
+class Feed:
+    """
+    :param connect: Opens the topic at its start.  Called again after a failure.
+    :param keep: Takes the messages.  They must be safe once it returns.
+    :param retry_seconds: How long to wait after a failure.
+    """
+
+    def __init__(self, connect: Callable[[], Topic], keep: Callable[[list[bytes]], Any], *, retry_seconds: float = 5.0):
+        self._connect = connect
+        self._keep = keep
+        self._retry_seconds = retry_seconds
+        self._stopping = threading.Event()
+        self._thread = threading.Thread(target=self._run, name="deals feed", daemon=True)
+        self._warning = "Still reading the deals sent so far, so some may be missing"
+
+    @property
+    def warning(self) -> str:
+        """Why deals may be missing, or empty if they are arriving."""
+        return self._warning
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        self._thread.join(timeout=30)
+
+    def _run(self) -> None:
+        while not self._stopping.is_set():
+            topic = None
+            try:
+                topic = self._connect()
+                self._read(topic)
+            except Exception as exc:  # whatever is wrong, keep trying and say so on the screen
+                logger.warning("Deals are not arriving: %s", exc)
+                self._warning = f"New deals are not arriving: {exc}"
+                self._stopping.wait(self._retry_seconds)
+            finally:
+                if topic is not None:
+                    topic.close()
+
+    def _read(self, topic: Topic) -> None:
+        check_at = 0.0
+        while not self._stopping.is_set():
+            messages = topic.poll()
+            if messages:
+                self._keep(messages)
+            if time.monotonic() >= check_at:
+                is_read = topic.is_read()
+                if is_read:
+                    self._warning = ""
+                check_at = time.monotonic() + (_CHECK_SECONDS if is_read else 0.5)
+
+
+def kafka_topic(servers: str, name: str) -> Topic:
+    """:raises ConnectionError: If the topic does not exist."""
+    from kafka import KafkaConsumer, TopicPartition
+
+    consumer = KafkaConsumer(
+        bootstrap_servers=servers.split(","),
+        group_id=None,
+        enable_auto_commit=False,
+        auto_offset_reset="earliest",
+        allow_auto_create_topics=False,
+        request_timeout_ms=_KAFKA_TIMEOUT_MS,
+        bootstrap_timeout_ms=_KAFKA_TIMEOUT_MS,
+    )
+
+    def partitions() -> list[Any]:
+        return [TopicPartition(name, each) for each in sorted(consumer.partitions_for_topic(name) or ())]
+
+    class KafkaTopic:
+        def __init__(self) -> None:
+            self._partitions = partitions()
+            if not self._partitions:
+                raise ConnectionError(f"There is no topic called {name}")
+            consumer.assign(self._partitions)
+            consumer.seek_to_beginning()
+
+        def poll(self) -> list[bytes]:
+            found = consumer.poll(timeout_ms=500)
+            return [record.value for records in found.values() for record in records if record.value is not None]
+
+        def is_read(self) -> bool:
+            if partitions() != self._partitions:
+                raise ConnectionError(f"{name} has changed, so it is being read again")
+            ends = consumer.end_offsets(self._partitions)
+            return all((consumer.position(each) or 0) >= end for each, end in ends.items())
+
+        def close(self) -> None:
+            consumer.close()
+
+    try:
+        return KafkaTopic()
+    except Exception:
+        consumer.close()
+        raise

@@ -16,6 +16,6 @@ small { display: block; font-weight: 400; color: #a3b3bd; }
 .none { color: #95a6b0; }
 .why { color: #ffd48a; font-size: 12px; }
 .note { font-size: 12px; color: #a3b3bd; }
-#left-out, #problem { padding: 12px; border: 1px solid #5e4718; border-radius: 8px; background: #33260f; color: #ffd48a; }
+#left-out, #warning, #problem { padding: 12px; border: 1px solid #5e4718; border-radius: 8px; background: #33260f; color: #ffd48a; }
 #left-out ul { margin: 0; padding-left: 18px; }
 #problem { border-color: #6e332e; background: #3a1c1a; color: #ffb4a9; }

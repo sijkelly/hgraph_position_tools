@@ -1,9 +1,9 @@
 """
 Reads deals (pure).
 
-A deal arrives as a deal request: the JSON message that the order management system sends to an ETRM for every trade.
-``docs/etrm.md`` in ``hgraph_platform_tools`` describes it.  Its names are already the customer's own, so nothing here
-depends on which ETRM they use or needs a product list.
+A deal arrives in the form of a deal request: the JSON message that ``docs/etrm.md`` in ``hgraph_platform_tools``
+describes.  The ETRM side sends it once the deal is processed there.  Its names are already the customer's own, so
+nothing here depends on which ETRM they use or needs a product list.
 """
 
 import json
