@@ -1,7 +1,0 @@
-{
-  "NG_NYMEX": {"unit": "MMBTU", "currency": "USD", "price": 3.5, "months": {"2027-01": 3.6}, "lot": 10000},
-  "NG FUTURE NYMEX": {"unit": "MMBTU", "currency": "USD", "months": {"2027-02": 3.55}, "lot": 10000},
-  "PJM_WH_RT": {"unit": "MWH", "currency": "USD", "price": 47.0},
-  "PJM_WH_RT Peak": {"unit": "MWH", "currency": "USD", "price": 60.0},
-  "WTI_NYMEX": {"unit": "BBL", "currency": "USD", "lot": 1000}
-}

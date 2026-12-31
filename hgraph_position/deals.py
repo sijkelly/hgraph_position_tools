@@ -23,12 +23,10 @@ class Delivery:
 
     :param month: As ``2027-01``.
     :param amount: Above zero if bought, below if sold.
-    :param price: What was agreed, or ``None`` if that is an amount over or under an index, or an option's premium.
     """
 
     month: str
     amount: float
-    price: float | None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -37,7 +35,7 @@ class Deal:
 
     :param underlying: What it moves with: the price index, or the exchange's contract.  Peak and off-peak power are
         underlyings of their own, as their prices differ.
-    :param unit: What amounts are in, and prices are per.
+    :param unit: What amounts are in.
     :param type: ``Swap``, ``Future``, ``Physical`` or ``Option``.
     :param in_position: Whether what it delivers counts as a position.  An option's does not: only its risk does.
     :param book: This and those after it are empty if the message does not say.
@@ -48,7 +46,6 @@ class Deal:
     cancelled: bool
     underlying: str
     unit: str
-    currency: str
     deliveries: tuple[Delivery, ...]
     type: str = ""
     in_position: bool = True
@@ -129,21 +126,17 @@ def _deliveries(message: Mapping[str, Any]) -> tuple[Delivery, ...]:
     if side not in ("Buy", "Sell"):
         raise ValueError(f"It is neither a Buy nor a Sell but '{side}'")
     sign = 1 if side == "Buy" else -1
-    unpriced = "differential" in message or bool(message.get("optionType"))
     if message.get("months"):
         return tuple(
             Delivery(
                 month=month(text(entry, "month")),
                 amount=sign * number(entry, "totalQuantity"),
-                price=None if unpriced else number(entry, "price"),
             )
             for entry in message["months"]
         )
-    is_future = "contractMonth" in message
-    price = None if unpriced else number(message, "price" if is_future else "fixedPrice")
-    shares = {month(text(message, "contractMonth")): 1.0} if is_future else _shares(message)
+    shares = {month(text(message, "contractMonth")): 1.0} if "contractMonth" in message else _shares(message)
     total = sign * number(message, "totalQuantity")
-    return tuple(Delivery(month=each, amount=total * share, price=price) for each, share in shares.items())
+    return tuple(Delivery(month=each, amount=total * share) for each, share in shares.items())
 
 
 def read_deal(message: Mapping[str, Any], book_field: str = "") -> Deal:
@@ -154,17 +147,13 @@ def read_deal(message: Mapping[str, Any], book_field: str = "") -> Deal:
     action = text(message, "action")
     if action not in ("new", "amend", "cancel"):
         raise ValueError(f"Its action '{action}' is not known")
-    unit = text(message, "totalQuantityUnit")
-    if unit != text(message, "priceUnit"):
-        raise ValueError(f"Its quantity is in {unit} but its price is per {message['priceUnit']}")
     extra = message.get("extraFields")
     return Deal(
         reference=text(message, "reference"),
         version=int(number(message, "version")),
         cancelled=action == "cancel",
         underlying=_underlying(message),
-        unit=unit,
-        currency=text(message, "currency"),
+        unit=text(message, "totalQuantityUnit"),
         deliveries=() if action == "cancel" else _deliveries(message),
         type=_type(message),
         in_position=not message.get("optionType"),

@@ -49,6 +49,10 @@ function columnName(column) {
   return data.across === "Month" ? monthName(column) : `${column.slice(5)} ${column.slice(2, 4)}`;
 }
 
+// A sum must say when it is not the whole
+const without = ({ waiting }) =>
+  waiting ? [make("small", { text: `without ${waiting} waiting for the ETRM`, className: "why" })] : [];
+
 const unitOf = ({ underlying, unit }) => (underlying ? `${underlying}, ${unit}` : unit);
 
 function cell(sum, line) {
@@ -109,9 +113,7 @@ function rowsUnder(parent) {
       const unit = data.rows.slice(0, depth + 1).includes("Underlying") ? total.unit : unitOf(total);
       title.append(make("small", { text: unit }));
     }
-    if (line.waiting && total.label !== "Waiting") {
-      title.append(make("small", { text: `without ${line.waiting} waiting for risk`, className: "why" }));
-    }
+    if (total.label !== "Waiting") title.append(...without(line));
     const head = make("th", { scope: "row" }, title);
     draggable(head, `row ${place}`, name, move);
     const row = make("tr", {}, head, cell(total, line), ...line.cells.map((sum) => cell(sum, line)));
@@ -125,7 +127,11 @@ function drawGrid() {
   const head = make("tr", {}, ...names.map((text) => make("th", { text, scope: "col" })));
   const rows = rowsUnder([]);
   if (rows.length === 0) rows.push(make("tr", {}, make("th", { text: "Nothing open." })));
-  replace(find("position"), make("thead", {}, head), make("tbody", {}, ...rows));
+  const foot = data.totals.map((line) => {
+    const label = make("th", { text: `All in ${line.total.unit}`, scope: "row" }, ...without(line));
+    return make("tr", {}, label, ...[line.total, ...line.cells].map((sum) => cell(sum, line)));
+  });
+  replace(find("position"), make("thead", {}, head), make("tbody", {}, ...rows), make("tfoot", {}, ...foot));
 }
 
 export function showPosition(position, riskAsOf) {
@@ -133,7 +139,7 @@ export function showPosition(position, riskAsOf) {
   data = position;
   if (first) drawControls();
   const age = riskAsOf && ` The oldest figure is from ${new Date(riskAsOf).toLocaleString("en-GB")}.`;
-  find("means").textContent = position.means + age;
+  find("means").textContent = `${position.means} Months that are over are not shown.${age}`;
   drawGrid();
 }
 

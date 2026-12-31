@@ -1,8 +1,9 @@
 """
-Adds positions and risk up in whatever way a trader arranges them, like a pivot table (pure).
+Adds positions, risk and profit up in whatever way a trader arranges them, like a pivot table (pure).
 
 Only amounts of one underlying in one unit, or money in one currency, are added together.  Anything else shows as
-mixed, never as a sum.  Risk is what the ETRM sent: a deal it has sent none for is named, never taken as no risk.
+mixed, never as a sum.  Risk and profit are what the ETRM sent: a deal it has sent none for is
+named, never taken as nothing.
 """
 
 from dataclasses import dataclass
@@ -11,8 +12,8 @@ from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from hgraph_position.deals import Deal
+from hgraph_position.lots import Lot
 from hgraph_position.months import months_from
-from hgraph_position.prices import Price
 from hgraph_position.risk import Risk
 
 __all__ = ("ACROSS", "FIGURES", "GROUPS", "Layout", "pivot", "read_layout", "why_no_risk")
@@ -23,13 +24,14 @@ _POSITION = "Position"
 
 # What can be shown, and what it means.  All but the position are as the ETRM sends them
 FIGURES: Mapping[str, str] = {
-    _POSITION: "What is bought, less what is sold. Options are only in the risk figures.",
+    _POSITION: "What is bought, less what is sold. Options are only in the other figures.",
     "Delta": "How much the book moves with the price, as an amount of the underlying.",
     "Gamma": "How much delta changes when the price goes up by 1.",
     "Vega": "What the book makes if volatility goes up by one point.",
     "Theta": "What the book makes as one day passes.",
+    "Profit": "What the book has made since each deal was done.",
 }
-_MONEY = ("Vega", "Theta")
+_MONEY = ("Vega", "Theta", "Profit")
 
 # What a trader can group by
 GROUPS: Mapping[str, Callable[[Deal], str]] = {
@@ -114,7 +116,7 @@ def _no_sum(label: str, why: str) -> dict[str, Any]:
     return {"amount": None, "underlying": "", "unit": "", "label": label, "why": why}
 
 
-def _sum(parts: Sequence[_Part], prices: Mapping[str, Price]) -> dict[str, Any] | None:
+def _sum(parts: Sequence[_Part], lots: Mapping[str, Lot]) -> dict[str, Any] | None:
     if not parts:
         return None
     known = [part for part in parts if part.amount is not None]
@@ -124,14 +126,14 @@ def _sum(parts: Sequence[_Part], prices: Mapping[str, Price]) -> dict[str, Any] 
     if len(kinds) > 1:
         return _no_sum("Mixed", "Different underlyings or units are not added together")
     ((underlying, unit),) = kinds
-    price = prices.get(underlying)
-    lot = price.lot if price is not None and price.unit == unit else None
-    amount = sum(part.amount or 0.0 for part in known) / (lot or 1)
-    return {"amount": amount, "underlying": underlying, "unit": "lots" if lot else unit, "label": "", "why": ""}
+    lot = lots.get(underlying)
+    in_lots = lot is not None and lot.unit == unit
+    amount = sum(part.amount or 0.0 for part in known) / (lot.size if lot is not None and in_lots else 1)
+    return {"amount": amount, "underlying": underlying, "unit": "lots" if in_lots else unit, "label": "", "why": ""}
 
 
 def _lines(
-    parts: Sequence[_Part], columns: Sequence[str], prices: Mapping[str, Price], depth: int
+    parts: Sequence[_Part], columns: Sequence[str], lots: Mapping[str, Lot], depth: int
 ) -> Iterable[dict[str, Any]]:
     """Return a line for each name at this depth, each followed by the lines inside it."""
     inside: dict[str, list[_Part]] = {}
@@ -144,18 +146,29 @@ def _lines(
                 by_column.setdefault(part.column, []).append(part)
         yield {
             "path": found[0].path[: depth + 1],
-            "total": _sum(found, prices),
+            "total": _sum(found, lots),
             "waiting": sum(part.amount is None for part in found),
-            "cells": [_sum(by_column.get(column, ()), prices) for column in columns],
+            "cells": [_sum(by_column.get(column, ()), lots) for column in columns],
         }
         if depth + 1 < len(found[0].path):
-            yield from _lines(found, columns, prices, depth + 1)
+            yield from _lines(found, columns, lots, depth + 1)
+
+
+def _totals(parts: Sequence[_Part], columns: Sequence[str]) -> list[dict[str, Any]]:
+    """Return a line for all the money in each currency."""
+    waiting = sum(part.amount is None for part in parts)
+    found = []
+    for currency in sorted({part.unit for part in parts if part.amount is not None}):
+        known = [part for part in parts if part.amount is not None and part.unit == currency]
+        cells = [_sum([part for part in known if part.column == column], {}) for column in columns]
+        found.append({"path": [], "total": _sum(known, {}), "waiting": waiting, "cells": cells})
+    return found
 
 
 def why_no_risk(deal: Deal, risk: Risk | None, show: str) -> str:
     """Say why a figure of a deal is missing, or return nothing if it is there."""
     if risk is None:
-        return "Waiting for the ETRM to send its risk"
+        return "Waiting for the ETRM to send its figures"
     if risk.version != deal.version:
         return f"Its risk is for version {risk.version}, but the deal is at version {deal.version}"
     if risk.problem:
@@ -178,7 +191,7 @@ def _amounts(deal: Deal, risk: Risk | None, show: str) -> Iterable[tuple[str, st
 
 def pivot(
     deals: Iterable[Deal],
-    prices: Mapping[str, Price],
+    lots: Mapping[str, Lot],
     layout: Layout,
     day: date,
     risks: Mapping[str, Risk] = MappingProxyType({}),
@@ -209,5 +222,6 @@ def pivot(
         "acrosses": ACROSS,
         "figures": list(FIGURES),
         "columns": columns,
-        "lines": list(_lines(parts, columns, prices, 0)),
+        "totals": _totals(parts, columns) if layout.show in _MONEY else [],
+        "lines": list(_lines(parts, columns, lots, 0)),
     }

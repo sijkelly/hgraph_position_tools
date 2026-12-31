@@ -8,6 +8,7 @@ import pytest
 from hgraph_position.deals import read_deals
 from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.journal import Journal
+from hgraph_position.risk import Risks
 
 KAFKA = os.environ.get("TEST_KAFKA", "")
 
@@ -129,6 +130,27 @@ def test_deals_arrive_from_a_real_broker_and_are_read_again_after_a_restart(path
     _until(lambda: second.warning == "")
     assert sorted(other.read_text().splitlines()) == sorted(path.read_text().splitlines())
     assert len(read_deals(other.read_text().split("\n"))[1]) == 6  # they are not whole deals, and are named
+
+
+@needs_kafka
+def test_risk_arrives_from_a_real_broker_and_the_latest_counts(run):
+    from kafka import KafkaProducer
+    from kafka.admin import KafkaAdminClient, NewTopic
+
+    name = f"risk-{uuid.uuid4()}"
+    admin = KafkaAdminClient(bootstrap_servers=KAFKA)
+    admin.create_topics([NewTopic(name=name, num_partitions=3, replication_factor=1)])
+    admin.close()
+    producer = KafkaProducer(bootstrap_servers=KAFKA)
+    message = {"reference": "D1", "version": 1, "unit": "MMBTU", "currency": "USD", "figures": []}
+    for hour in (10, 12, 11):
+        found = {**message, "asOf": f"2026-12-31T{hour}:00:00Z"}
+        producer.send(name, json.dumps(found).encode(), key=str(hour).encode()).get(10)
+    producer.close()
+    risks = Risks()
+    feed = run(lambda: kafka_topic(KAFKA, name), risks)
+    _until(lambda: feed.warning == "")
+    assert risks.latest()["D1"].as_of.hour == 12
 
 
 @needs_kafka

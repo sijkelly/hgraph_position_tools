@@ -1,19 +1,19 @@
 # hgraph_position_tools
 
-A trader's position tool: the net position and the profit or loss of the book, by underlying and delivery month.
+A trader's position tool: the position, risk and profit of the book, arranged as each trader likes.
 
 It is separate from the order management system (`hgraph_platform_tools` and `hgraph_oms_ui`), which follows an order
 from the client's request to execution and then hands it off.
 
 ## What it does today
 
-It reads deals and prices from files and shows two grids in a browser: the position in lots, which each trader arranges
-like a pivot table, and the profit or loss by underlying and month. It reads the files again every few seconds, and can keep the
-deals file up to date from Kafka.
+It reads deals, and the risk and profit that the ETRM worked out for each, and adds them up in a grid that each trader
+arranges like a pivot table in a browser. **It works out none of these figures itself.** It reads its files again every
+few seconds, or receives both from Kafka.
 
 ```bash
 uv sync --python 3.12 --extra dev
-uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/prices.json \
+uv run --no-sync hgraph-position --deals examples/deals.jsonl --lots examples/lots.json \
   --risk examples/risk.jsonl --serve 8020
 ```
 
@@ -21,12 +21,10 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
   `hgraph_platform_tools` describes them. Nothing here depends on which ETRM that is, and an export of a customer's
   whole book in the same form works too. `examples/deals.jsonl` was made by the order management system from made-up
   trades.
-- **Risk** is what the ETRM worked out for each deal. See below.
-- Without `--serve` it prints the figures instead.
+- **Risk and profit** are what the ETRM worked out for each deal. See below.
+- Without `--serve` it prints the position instead.
 - **It answers only the computer it runs on**, because it has no sign-in yet.
-- **Prices** say what each underlying is worth, for all months or for one. A price must be in the deal's unit and
-  currency, and one that is missing shows as "No price", never as a profit of nothing. `lot` is the size of one lot;
-  without it a position shows in its own unit.
+- **Lots** say how large one lot is, and in which unit. An underlying without one shows in its own unit.
 - The latest version of a deal counts, repeats are ignored and a cancelled deal is gone.
 - Months that are over are left out. Different units and currencies are never added together.
 
@@ -39,26 +37,29 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
 - A deal without a trader, for example, is under "Not given". Which of `extraFields` holds the book is the customer's
   choice, so name it: `--book-field "OMS Book"` for the examples.
 
-## Risk from the ETRM
+## Risk and profit from the ETRM
 
-A page can show delta, gamma, vega or theta instead of the position. **The ETRM works them out and this tool only adds
+A page can show delta, gamma, vega, theta or profit instead of the position. **The ETRM works them out and this tool only adds
 them up.** It needs one JSON message for each deal, futures and swaps too, after each revaluation:
 
 ```json
 {
   "asOf": "2026-12-31T15:30:00Z", "reference": "ORD-6-F1", "version": 1, "currency": "USD", "unit": "MMBTU",
   "figures": [
-    {"underlying": "NG_NYMEX", "month": "2027-02", "delta": 22000, "gamma": 52000, "vega": 2900, "theta": -410}
+    {"underlying": "NG_NYMEX", "month": "2027-02", "delta": 22000, "gamma": 52000, "vega": 2900, "theta": -410,
+     "profit": 1500}
   ]
 }
 ```
 
 - `reference` and `version` are the deal's, and `asOf` is when it was revalued, with a time zone.
 - `delta` is in `unit`, and `gamma` is how much delta changes when the price goes up by 1. `vega` is `currency` for one
-  volatility point, and `theta` is `currency` for one day. All are for the whole deal, with our side's sign.
+  volatility point, and `theta` is `currency` for one day. `profit` is `currency`
+  made since the deal was done, below zero for a loss. All are for the whole deal, with our side's sign.
+- Vega, theta and profit have a total for each currency. It says how many deals are missing from it.
 - `underlying` is what the risk is hedged with, so that swaps, futures and options on one thing add up.
-- A new message replaces the last. Risk for another version of a deal is not used, and a deal with none shows as
-  "Waiting", never as nothing. An option is only in these figures, not in the position or the profit.
+- A new message replaces the last. Figures for another version of a deal is not used, and a deal with none shows as
+  "Waiting", never as nothing. An option is only in these figures, not in the position.
 - They come from a file with `--risk`, or live with `--risk-topic NAME` beside `--kafka`. Nothing keeps a copy of the
   topic, so it must hold the latest message of every deal: use the reference as the key and let Kafka compact it.
 - `examples/risk.jsonl` is made up.
@@ -66,7 +67,7 @@ them up.** It needs one JSON message for each deal, futures and swaps too, after
 ## Receiving deals live
 
 ```bash
-uv run --no-sync hgraph-position --deals book.jsonl --prices prices.json --serve 8020 \
+uv run --no-sync hgraph-position --deals book.jsonl --lots lots.json --serve 8020 \
   --kafka localhost:9092 --topic etrm.deals
 ```
 
@@ -86,15 +87,14 @@ been processed yet, and the ETRM may refuse them.
 
 ## Not covered yet
 
-- Other risk figures, such as rho, and limits on any of them
-- Options in the position and the profit: named as left out
+- Other figures, such as rho or today's profit alone, and limits on any of them
+- Months that are over, also in the profit
+- Options in the position: named as left out
 - Peak and off-peak power over more than one month: named as left out
-- Profit on deals priced against an index: in the position, without a profit
-- Today's change on its own, discounting, fees, and profit by trader or portfolio
 
 ## Folders
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `risk.py` reads the ETRM's risk, `fields.py` helps them, `book.py` works out the figures, `pivot.py` adds the position up as it is arranged, `grid.py` lays everything out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |

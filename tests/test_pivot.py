@@ -3,13 +3,13 @@ from datetime import date, datetime, timezone
 import pytest
 
 from hgraph_position.deals import Deal, Delivery
+from hgraph_position.lots import Lot
 from hgraph_position.months import months_from
 from hgraph_position.pivot import Layout, pivot, read_layout, why_no_risk
-from hgraph_position.prices import Price
 from hgraph_position.risk import Risk, RiskFigure
 
 DAY = date(2026, 12, 31)
-LOTS = {"GAS": Price(unit="MMBTU", currency="USD", price=3.5, lot=10_000.0)}
+LOTS = {"GAS": Lot(unit="MMBTU", size=10_000.0)}
 
 
 def _deal(*deliveries, reference="D", underlying="GAS", unit="MMBTU", **names):
@@ -19,8 +19,7 @@ def _deal(*deliveries, reference="D", underlying="GAS", unit="MMBTU", **names):
         cancelled=False,
         underlying=underlying,
         unit=unit,
-        currency="USD",
-        deliveries=tuple(Delivery(month=month, amount=amount, price=3.0) for month, amount in deliveries),
+        deliveries=tuple(Delivery(month=month, amount=amount) for month, amount in deliveries),
         **names,
     )
 
@@ -43,12 +42,9 @@ def test_positions_are_in_lots_with_later_months_added_up():
     assert (line["total"]["amount"], line["total"]["unit"]) == (-1.5, "lots")
 
 
-@pytest.mark.parametrize(
-    "prices",
-    [{}, *({"GAS": Price(unit=u, currency="USD", price=1.0, lot=lot)} for u, lot in [("MMBTU", None), ("TH", 5.0)])],
-)
-def test_without_a_lot_in_its_unit_a_position_stays_in_its_unit(prices):
-    (line,) = pivot([_deal(("2027-01", 20_000))], prices, Layout(), DAY)["lines"]
+@pytest.mark.parametrize("lots", [{}, {"GAS": Lot(unit="TH", size=5.0)}])
+def test_without_a_lot_in_its_unit_a_position_stays_in_its_unit(lots):
+    (line,) = pivot([_deal(("2027-01", 20_000))], lots, Layout(), DAY)["lines"]
     assert (line["total"]["unit"], line["total"]["amount"]) == ("MMBTU", 20_000)
 
 
@@ -139,6 +135,22 @@ def test_money_is_added_up_over_underlyings_but_not_currencies(currency, amount,
     }
     (line,) = pivot(deals, LOTS, Layout(rows=("Trader",), show="Vega"), DAY, risks)["lines"]
     assert (line["total"]["amount"], line["total"]["label"]) == (amount, label)
+
+
+def test_money_has_a_total_for_each_currency_that_says_what_is_missing():
+    deals = [_deal(("2027-01", 1), reference=f"D{each}") for each in range(4)]
+    risks = {
+        "D0": _risk(("GAS", "2027-01", {"profit": 3.0}), ("GAS", "2027-02", {"profit": 1.0})),
+        "D1": _risk(("OIL", "2027-01", {"profit": -5.0})),
+        "D2": _risk(("OIL", "2027-01", {"profit": 8.0}), currency="EUR"),
+    }
+    totals = pivot(deals, LOTS, Layout(show="Profit"), DAY, risks)["totals"]
+    assert [(line["total"]["unit"], line["total"]["amount"], line["waiting"]) for line in totals] == [
+        ("EUR", 8.0, 1),
+        ("USD", -1.0, 1),
+    ]
+    assert _amounts(totals[1])[1:3] == [-2.0, 1.0]
+    assert pivot(deals, LOTS, Layout(), DAY)["totals"] == []
 
 
 def test_a_deal_without_risk_is_waiting_and_not_nothing():

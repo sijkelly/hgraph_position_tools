@@ -1,7 +1,7 @@
 [project]
 name = "hgraph-position-tools"
 version = "0.1.0"
-description = "The trader's position tool: net position and profit or loss by underlying and month"
+description = "The trader's position tool: adds up position, risk and profit as each trader arranges them"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []

@@ -1,4 +1,4 @@
-// Small pieces that both grids are drawn with.
+// Small pieces that the screen is drawn with.
 export const find = (id) => document.getElementById(id);
 
 // Text is always set as text, since names come from the customer's deals

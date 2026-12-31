@@ -1,5 +1,5 @@
 """
-Reads the risk of each deal, which the ETRM works out and sends after each revaluation.
+Reads the risk and profit of each deal, which the ETRM works out and sends after each revaluation.
 
 Nothing is worked out here.  A revaluation replaces the one before, so only the latest of each deal is held.
 """
@@ -11,16 +11,16 @@ from typing import Any, Iterable, Mapping
 
 from hgraph_position.fields import month, number, text
 
-__all__ = ("GREEKS", "Risk", "RiskFigure", "Risks", "read_risk")
+__all__ = ("VALUES", "Risk", "RiskFigure", "Risks", "read_risk")
 
-GREEKS = ("delta", "gamma", "vega", "theta")
+VALUES = ("delta", "gamma", "vega", "theta", "profit")
 
 
 @dataclass(frozen=True, kw_only=True)
 class RiskFigure:
     """
     :param underlying: What the ETRM hedges it with, which may not be the deal's own index.
-    :param values: By name in :data:`GREEKS`: those that were sent.
+    :param values: By name in :data:`VALUES`: those that were sent.
     """
 
     underlying: str
@@ -30,10 +30,10 @@ class RiskFigure:
 
 @dataclass(frozen=True, kw_only=True)
 class Risk:
-    """The risk of one version of a deal.
+    """The risk and profit of one version of a deal.
 
     :param unit: What delta and gamma are in.
-    :param currency: What vega and theta are in.
+    :param currency: What vega, theta and profit are in.
     :param problem: Why the message cannot be used, or empty.
     """
 
@@ -60,7 +60,7 @@ def _figure(entry: Mapping[str, Any]) -> RiskFigure:
     return RiskFigure(
         underlying=text(entry, "underlying"),
         month=month(text(entry, "month")),
-        values={name: number(entry, name) for name in GREEKS if entry.get(name) is not None},
+        values={name: number(entry, name) for name in VALUES if entry.get(name) is not None},
     )
 
 
