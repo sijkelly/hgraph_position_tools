@@ -9,35 +9,52 @@ import sys
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Sequence
+from types import MappingProxyType
+from typing import Any, Mapping, Sequence
 
 from hgraph_position.book import book, totals
 from hgraph_position.deals import Deal, LeftOut, read_deals
 from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grids
 from hgraph_position.journal import Journal
+from hgraph_position.pivot import read_layout
 from hgraph_position.prices import Price, read_prices
 from hgraph_position.server import make_server
 
 __all__ = ("figures", "main")
 
 
-def _read(deals: Path, prices: Path) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], dict[str, Price]]:
+def _read(deals: Path, prices: Path, book_field: str) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], dict[str, Price]]:
     found = deals.stat()
-    return *_read_deals(deals, found.st_mtime_ns, found.st_size), read_prices(json.loads(prices.read_text("utf-8")))
+    return *_read_deals(deals, found.st_mtime_ns, found.st_size, book_field), read_prices(
+        json.loads(prices.read_text("utf-8"))
+    )
 
 
 @lru_cache(maxsize=1)
-def _read_deals(path: Path, _changed_at: int, _size: int) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
+def _read_deals(
+    path: Path, _changed_at: int, _size: int, book_field: str
+) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
     """Read the file only when it has changed, since it grows with every deal."""
     # Not splitlines, which also splits at characters that a name may hold
-    return read_deals(path.read_text("utf-8", errors="replace").split("\n"))
+    return read_deals(path.read_text("utf-8", errors="replace").split("\n"), book_field)
 
 
-def figures(deals_file: Path, prices_file: Path, day: date | None = None) -> dict[str, Any]:
-    """Read both files again and return what the screen shows, for today if no day is given."""
-    deals, left_out, prices = _read(deals_file, prices_file)
-    return grids(deals, left_out, prices, day or date.today())
+def figures(
+    deals_file: Path,
+    prices_file: Path,
+    day: date | None = None,
+    asked: Mapping[str, str] = MappingProxyType({}),
+    book_field: str = "",
+) -> dict[str, Any]:
+    """Read both files again and return what the screen shows.
+
+    :param day: Today if it is not given.
+    :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.
+    """
+    layout = read_layout(asked)
+    deals, left_out, prices = _read(deals_file, prices_file, book_field)
+    return grids(deals, left_out, prices, day or date.today(), layout)
 
 
 def _serve(options: argparse.Namespace) -> int:
@@ -47,9 +64,10 @@ def _serve(options: argparse.Namespace) -> int:
         feed = Feed(lambda: kafka_topic(options.kafka, options.topic), Journal(options.deals).add)
         feed.start()
 
-    def shown() -> dict[str, Any]:
+    def shown(asked: Mapping[str, str]) -> dict[str, Any]:
         warning = feed.warning if feed else ""  # before the deals are read, so that it is never too hopeful
-        return {**figures(options.deals, options.prices, options.as_of), "warning": warning}
+        found = figures(options.deals, options.prices, options.as_of, asked, options.book_field)
+        return {**found, "warning": warning}
 
     with make_server(options.serve, shown) as server:
         print(f"Open http://localhost:{server.server_port} (Ctrl+C to stop)", flush=True)
@@ -69,6 +87,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--prices", type=Path, required=True, help="JSON file of what each underlying is worth")
     parser.add_argument("--as-of", type=date.fromisoformat, help="Day to work it out for (default: today)")
     parser.add_argument("--serve", type=int, metavar="PORT", help="Show it at this port on this computer instead")
+    parser.add_argument("--book-field", default="", help="Which of a deal's extraFields is its book, to group by it")
     parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
     parser.add_argument("--topic", help="The Kafka topic the deals arrive on")
     options = parser.parse_args(arguments)
@@ -77,7 +96,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
     if options.serve is not None:
         return _serve(options)
     try:
-        deals, left_out, prices = _read(options.deals, options.prices)
+        deals, left_out, prices = _read(options.deals, options.prices, options.book_field)
     except (OSError, ValueError) as exc:
         print(f"Could not read the files: {exc}", file=sys.stderr)
         return 1

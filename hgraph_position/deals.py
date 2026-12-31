@@ -37,6 +37,8 @@ class Deal:
     :param underlying: What it moves with: the price index, or the exchange's contract.  Peak and off-peak power are
         underlyings of their own, as their prices differ.
     :param unit: What amounts are in, and prices are per.
+    :param type: ``Swap``, ``Future`` or ``Physical``.
+    :param book: This and those after it are empty if the message does not say.
     """
 
     reference: str
@@ -46,6 +48,11 @@ class Deal:
     unit: str
     currency: str
     deliveries: tuple[Delivery, ...]
+    type: str = ""
+    book: str = ""
+    trader: str = ""
+    portfolio: str = ""
+    counterparty: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -66,6 +73,18 @@ def _text(message: Mapping[str, Any], name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"It has no {name}")
     return value.strip()
+
+
+def _label(message: Mapping[str, Any], name: str) -> str:
+    """Return something to group by.  A deal still counts without it."""
+    value = message.get(name)
+    return "" if value is None else str(value).strip()
+
+
+def _type(message: Mapping[str, Any]) -> str:
+    if message.get("instrument"):
+        return "Future"
+    return "Physical" if message.get("deliveryPoint") else "Swap"
 
 
 def _number(message: Mapping[str, Any], name: str) -> float:
@@ -143,8 +162,11 @@ def _deliveries(message: Mapping[str, Any]) -> tuple[Delivery, ...]:
     return tuple(Delivery(month=month, amount=total * share, price=price) for month, share in shares.items())
 
 
-def read_deal(message: Mapping[str, Any]) -> Deal:
-    """:raises ValueError: If the message cannot be counted, with the reason."""
+def read_deal(message: Mapping[str, Any], book_field: str = "") -> Deal:
+    """:param book_field: The customer's name for the book in ``extraFields``, which is where a message has it.
+
+    :raises ValueError: If the message cannot be counted, with the reason.
+    """
     action = _text(message, "action")
     if action not in ("new", "amend", "cancel"):
         raise ValueError(f"Its action '{action}' is not known")
@@ -153,6 +175,7 @@ def read_deal(message: Mapping[str, Any]) -> Deal:
     unit = _text(message, "totalQuantityUnit")
     if unit != _text(message, "priceUnit"):
         raise ValueError(f"Its quantity is in {unit} but its price is per {message['priceUnit']}")
+    extra = message.get("extraFields")
     return Deal(
         reference=_text(message, "reference"),
         version=int(_number(message, "version")),
@@ -161,10 +184,15 @@ def read_deal(message: Mapping[str, Any]) -> Deal:
         unit=unit,
         currency=_text(message, "currency"),
         deliveries=() if action == "cancel" else _deliveries(message),
+        type=_type(message),
+        book=_label(extra if isinstance(extra, Mapping) else {}, book_field),
+        trader=_label(message, "trader"),
+        portfolio=_label(message, "portfolio"),
+        counterparty=_label(message, "counterparty"),
     )
 
 
-def read_deals(lines: Iterable[str]) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
+def read_deals(lines: Iterable[str], book_field: str = "") -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
     """Read one message a line, and return each deal as it now stands, and what is left out.
 
     The latest version of a deal counts, whatever order they come in, and a cancelled deal does not.  Where the latest
@@ -182,7 +210,7 @@ def read_deals(lines: Iterable[str]) -> tuple[tuple[Deal, ...], tuple[LeftOut, .
                 raise ValueError("It is not a deal")
             reference = _text(message, "reference")
             version = int(_number(message, "version"))
-            found = read_deal(message)
+            found = read_deal(message, book_field)
         except json.JSONDecodeError:
             found = LeftOut(reference=reference, version=version, reason="It is not JSON")
         except (ValueError, AttributeError, TypeError) as exc:

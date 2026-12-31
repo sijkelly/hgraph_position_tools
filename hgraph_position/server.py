@@ -8,31 +8,36 @@ site open in the same browser cannot read the book.
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
+from urllib.parse import parse_qsl, urlsplit
 
 __all__ = ("make_server",)
 
 _PAGES = {
     "/": ("page.html", "text/html; charset=utf-8"),
     "/page.css": ("page.css", "text/css; charset=utf-8"),
-    "/page.js": ("page.js", "text/javascript; charset=utf-8"),
+    **{
+        f"/{name}": (name, "text/javascript; charset=utf-8")
+        for name in ("page.js", "elements.js", "pages.js", "pivot.js")
+    },
 }
 
 
-def make_server(port: int, figures: Callable[[], dict[str, Any]]) -> ThreadingHTTPServer:
+def make_server(port: int, figures: Callable[[Mapping[str, str]], dict[str, Any]]) -> ThreadingHTTPServer:
     """
     :param port: 0 for any that is free.
-    :param figures: Works out what to show, on every request.  A ``ValueError`` or ``OSError`` is shown on the screen.
+    :param figures: Works out what to show for the query of each request.  A ``ValueError`` or ``OSError``
+        is shown on the screen.
     """
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            here = server.server_port
+            here, asked = server.server_port, urlsplit(self.path)
             if self.headers.get("Host") not in (f"127.0.0.1:{here}", f"localhost:{here}"):
                 self._send(403, "text/plain", b"Open this on the computer it runs on")
-            elif self.path == "/figures":
+            elif asked.path == "/figures":
                 try:
-                    status, answer = 200, figures()
+                    status, answer = 200, figures(dict(parse_qsl(asked.query)))
                 except (OSError, ValueError) as exc:
                     status, answer = 500, {"problem": str(exc)}
                 self._send(status, "application/json", json.dumps(answer).encode())
