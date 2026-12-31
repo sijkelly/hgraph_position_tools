@@ -6,7 +6,7 @@ The trader's position tool. `README.md` says what it does and what is missing.
 - No ETRM and no AI vendor is hard-wired. Say "the ETRM", never a product's name.
 - Rules live in pure functions. `cli.py` is the only module that reads deals and prices from files,
   and `journal.py` the only one that writes any.
-- The screen only draws: every sum is in `grid.py` or `book.py`, with tests. It sets names as text, never as HTML.
+- The screen only draws: every sum is in `pivot.py`, `grid.py` or `book.py`, with tests. It sets names as text, never as HTML.
 - Never guess: what cannot be counted or valued is named, with the reason, and is never shown as zero.
 - Every module declares `__all__`. Tests are pytest functions, not classes.
 - This repository is public: no secrets, customer data or real deals.

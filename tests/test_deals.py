@@ -32,6 +32,18 @@ def _lines(*messages: dict[str, Any]) -> list[str]:
     return [json.dumps({**SWAP, **message}) for message in messages]
 
 
+def test_a_deal_says_what_it_can_be_grouped_by():
+    names = {"trader": "T1", "portfolio": "P1", "counterparty": "C1", "extraFields": {"Desk Book": "B1"}}
+    deal = read_deal({**SWAP, **names}, "Desk Book")
+    assert (deal.trader, deal.portfolio, deal.counterparty, deal.book, deal.type) == ("T1", "P1", "C1", "B1", "Swap")
+
+
+@pytest.mark.parametrize("extra", [{}, {"extraFields": None}, {"extraFields": ["B1"]}, {"trader": None}])
+def test_a_deal_without_those_names_still_counts(extra):
+    deal = read_deal({**SWAP, **extra}, "Desk Book")
+    assert (deal.trader, deal.book, len(deal.deliveries)) == ("", "", 1)
+
+
 def test_a_sale_is_below_zero():
     assert _amounts(buySell="Sell") == {"2027-01": -9000.0}
 

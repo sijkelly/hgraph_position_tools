@@ -19,3 +19,17 @@ small { display: block; font-weight: 400; color: #a3b3bd; }
 #left-out, #warning, #problem { padding: 12px; border: 1px solid #5e4718; border-radius: 8px; background: #33260f; color: #ffd48a; }
 #left-out ul { margin: 0; padding-left: 18px; }
 #problem { border-color: #6e332e; background: #3a1c1a; color: #ffb4a9; }
+.choices { display: flex; flex-wrap: wrap; gap: 6px; }
+.arrange { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 12px 0; }
+.arrange h2 { font-size: 12px; font-weight: 500; color: #a3b3bd; }
+button, input, .chip { font: inherit; font-size: 13px; color: inherit; background: #141d23; border: 1px solid #2b3942; border-radius: 6px; padding: 4px 10px; }
+button { cursor: pointer; }
+button:hover:enabled { border-color: #95a6b0; }
+button:disabled { opacity: 0.35; cursor: default; }
+button[aria-pressed="true"] { background: #2b3942; border-color: #95a6b0; }
+:focus-visible { outline: 2px solid #8fc7ff; outline-offset: 1px; }
+.chip { display: inline-flex; align-items: center; gap: 2px; background: #2b3942; padding: 0 4px 0 10px; }
+.chip button, .name button { background: none; border-color: transparent; padding: 2px 6px; }
+.name { display: block; }
+.name button[aria-expanded] { font-weight: 600; padding-left: 0; }
+[draggable="true"] { cursor: grab; }

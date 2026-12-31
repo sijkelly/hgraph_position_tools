@@ -1,26 +1,8 @@
-// Draws what the server has worked out. No sums here: they are in grid.py, with tests.
+// Draws what the server has worked out. No sums here: they are in grid.py and pivot.py, with tests.
+import { find, make, monthName, signed } from "./elements.js";
+import { asked, showPosition, startPages } from "./pivot.js";
+
 const EVERY = 5000;
-const find = (id) => document.getElementById(id);
-
-// Text is always set as text, since names come from the customer's deals
-function make(tag, { text = "", className = "", scope } = {}, ...children) {
-  const element = document.createElement(tag);
-  element.append(text, ...children);
-  if (className) element.className = className;
-  if (scope) element.scope = scope;
-  return element;
-}
-
-function signed(value, digits) {
-  const text = value.toLocaleString("en-GB", { signDisplay: "exceptZero", maximumFractionDigits: digits });
-  return { text, className: text === "0" ? "none" : value > 0 ? "up" : "down" };
-}
-
-const monthName = (month) =>
-  new Date(`${month}-01T00:00Z`).toLocaleDateString("en-US", { month: "short", year: "2-digit", timeZone: "UTC" });
-
-const amount = (value, { unit }) =>
-  make("td", value === null ? { text: "0", className: "none" } : signed(value, unit === "lots" ? 1 : 0));
 
 function money(cell) {
   if (cell === null) return make("td", { text: "0", className: "none" });
@@ -53,7 +35,7 @@ function draw(table, { months, lines, cell, unit, foot = [] }) {
 
 function show({ months, position, profit, totals, left_out, warning = "" }) {
   find("warning").textContent = warning;
-  draw(find("position"), { months, lines: position, cell: amount, unit: (line) => line.unit });
+  showPosition(position);
   const foot = totals.map(({ currency, profit: total, missing }) => {
     const label = make("th", { text: `All in ${currency}`, scope: "row" });
     if (missing) label.append(make("small", { text: `without ${missing} not valued` }));
@@ -65,14 +47,22 @@ function show({ months, position, profit, totals, left_out, warning = "" }) {
   find("left-out").hidden = items.length === 0;
 }
 
+let latest = 0;
+let timer;
+
 async function refresh() {
+  clearTimeout(timer);
+  const mine = ++latest;
   let problem = "";
   try {
-    const answer = await fetch("figures");
+    const answer = await fetch(`figures?${asked()}`);
     const data = await answer.json();
+    // The trader has changed the page since this was asked for
+    if (mine !== latest) return;
     if (answer.ok) show(data);
     else problem = data.problem;
   } catch {
+    if (mine !== latest) return;
     problem = "The position tool is not answering. Is it still running?";
   }
   // Old figures are hidden, so that nobody trades on them
@@ -81,7 +71,8 @@ async function refresh() {
   find("problem").hidden = problem === "";
   find("problem").textContent = problem;
   if (!problem) find("updated").textContent = `Updated ${new Date().toLocaleTimeString("en-GB")}`;
-  setTimeout(refresh, EVERY);
+  timer = setTimeout(refresh, EVERY);
 }
 
+startPages(refresh);
 refresh();

@@ -7,8 +7,8 @@ from the client's request to execution and then hands it off.
 
 ## What it does today
 
-It reads deals and prices from files and shows two grids in a browser: the position in lots, and the profit or loss.
-Underlyings are down the side and 12 months run across. It reads the files again every few seconds, and can keep the
+It reads deals and prices from files and shows two grids in a browser: the position in lots, which each trader arranges
+like a pivot table, and the profit or loss by underlying and month. It reads the files again every few seconds, and can keep the
 deals file up to date from Kafka.
 
 ```bash
@@ -27,6 +27,15 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
   without it a position shows in its own unit.
 - The latest version of a deal counts, repeats are ignored and a cancelled deal is gone.
 - Months that are over are left out. Different units and currencies are never added together.
+
+## Arranging the position
+
+- **Rows** are any of underlying, book, trader, portfolio, counterparty, type and deal, one inside another. Months,
+  quarters, books, traders or types go **across**. Drag the groups and the rows, or use their arrows.
+- Each **page** remembers its own layout, in that browser only until there is a sign-in.
+- Only one underlying in one unit is ever added up. Anything else shows as "Mixed": open the row to see its parts.
+- A deal without a trader, for example, is under "Not given". Which of `extraFields` holds the book is the customer's
+  choice, so name it: `--book-field "OMS Book"` for the examples.
 
 ## Receiving deals live
 
@@ -51,16 +60,15 @@ been processed yet, and the ETRM may refuse them.
 
 ## Not covered yet
 
-- Risk figures such as delta, gamma and vega
-
+- Risk figures such as delta, gamma and vega. The ETRM will send them for each deal, and this tool will only add them up
 - Options: named as left out
 - Peak and off-peak power over more than one month: named as left out
 - Profit on deals priced against an index: in the position, without a profit
-- Today's change on its own, discounting, fees, and splits by trader or portfolio
+- Today's change on its own, discounting, fees, and profit by trader or portfolio
 
 ## Folders
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `book.py` works out the figures, `grid.py` lays them out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `book.py` works out the figures, `pivot.py` adds the position up as it is arranged, `grid.py` lays everything out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |

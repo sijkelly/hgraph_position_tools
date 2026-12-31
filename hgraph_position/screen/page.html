@@ -12,8 +12,20 @@
     <main>
       <p id="problem" role="alert" hidden></p>
       <p id="warning" role="status" hidden></p>
+      <h1>Position</h1>
+      <nav id="pages" class="choices" aria-label="Pages"></nav>
+      <section class="arrange" aria-label="Arrange this page">
+        <div><h2>Rows, outermost first</h2><div id="rows" class="choices"></div></div>
+        <div><h2>Across</h2><div id="across" class="choices"></div></div>
+        <div>
+          <h2><label for="page-name">Page name</label></h2>
+          <div class="choices">
+            <input id="page-name" maxlength="40" autocomplete="off" />
+            <button id="remove-page" type="button">Remove page</button>
+          </div>
+        </div>
+      </section>
       <div id="figures" hidden>
-        <h1>Position</h1>
         <div class="scroll"><table id="position" aria-label="Position"></table></div>
         <h1>Profit and loss</h1>
         <div class="scroll"><table id="profit" aria-label="Profit and loss"></table></div>

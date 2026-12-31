@@ -25,9 +25,9 @@ def book_files(tmp_path):
 
 @pytest.fixture
 def port(book_files):
-    def shown():
+    def shown(asked):
         warning = book_files / "warning"
-        found = figures(book_files / "deals.jsonl", book_files / "prices.json", date(2026, 12, 31))
+        found = figures(book_files / "deals.jsonl", book_files / "prices.json", date(2026, 12, 31), asked, "OMS Book")
         return {**found, "warning": warning.read_text() if warning.exists() else ""}
 
     server = make_server(0, shown)
@@ -73,6 +73,82 @@ def test_profit_has_its_price_and_says_what_is_missing(page):
     expect(_cells(page, "Profit and loss", "WTI_NYMEX").nth(0)).to_have_text("No price")
     expect(page.get_by_role("row", name="All in USD")).to_contain_text("without 2 not valued")
     expect(page.get_by_role("region", name="Not in these figures")).to_contain_text("ORD-6-F1: Options")
+
+
+def _names(page):
+    """The names down the side of the position, without their units."""
+    heads = page.get_by_role("table", name="Position", exact=True).get_by_role("rowheader")
+    return heads.evaluate_all(
+        "heads => heads.map(each => (each.querySelector('[aria-expanded]') ?? each.querySelector('.name').firstChild)"
+        ".textContent.replace(/^[▸▾] /, ''))"
+    )
+
+
+def test_a_trader_arranges_a_page_and_it_is_kept(page):
+    arrange = page.get_by_role("region", name="Arrange this page")
+    arrange.get_by_role("button", name="+ Trader").click()
+    arrange.get_by_role("button", name="Move Trader outwards").click()
+    arrange.get_by_role("button", name="Quarter").click()
+    page.get_by_label("Page name").fill("By trader")
+    for _ in range(2):  # the second time after the page is loaded again
+        expect(page.get_by_role("columnheader", name="Trader, Underlying")).to_be_visible()
+        expect(page.get_by_role("columnheader", name="Q1 27")).to_be_visible()
+        expect(page.get_by_role("button", name="By trader")).to_have_attribute("aria-pressed", "true")
+        page.reload()
+
+
+def test_each_page_has_its_own_layout(page):
+    page.get_by_role("button", name="+ New page").click()
+    page.get_by_role("button", name="Type", exact=True).click()
+    expect(page.get_by_role("columnheader", name="Swap")).to_be_visible()
+    page.get_by_role("button", name="Position", exact=True).click()
+    expect(page.get_by_role("columnheader", name="Swap")).to_be_hidden()
+    page.get_by_role("button", name="Page 2").click()
+    page.get_by_role("button", name="Remove page").click()
+    expect(page.get_by_role("button", name="Page 2")).to_have_count(0)
+
+
+def test_rows_move_and_fold_and_stay_so(page):
+    page.get_by_role("button", name="+ Deal").click()
+    expect(page.get_by_role("button", name="▾ NG_NYMEX", exact=True)).to_be_visible()
+    before = [name for name in _names(page) if not name.startswith("ORD")]
+    page.get_by_role("button", name=f"Move {before[1]} up", exact=True).click()
+    page.get_by_role("button", name=f"▾ {before[1]}", exact=True).click()
+    for _ in range(2):
+        expect(page.get_by_role("button", name=f"▸ {before[1]}", exact=True)).to_be_visible()
+        assert _names(page)[:2] == [before[1], before[0]]
+        page.reload()
+
+
+def test_rows_and_groups_can_be_dragged(page):
+    table = page.get_by_role("table", name="Position", exact=True)
+    expect(table.get_by_role("rowheader").first).to_be_visible()
+    before = _names(page)
+    assert len(set(before)) == len(before) > 1
+    table.get_by_role("rowheader").last.drag_to(table.get_by_role("rowheader").first)
+    assert _names(page) == [before[-1], *before[:-1]]
+    page.get_by_role("button", name="+ Trader").click()
+    page.locator(".chip", has_text="Trader").drag_to(page.locator(".chip", has_text="Underlying"))
+    expect(page.get_by_role("columnheader", name="Trader, Underlying")).to_be_visible()
+
+
+def test_different_underlyings_are_not_added_up(page):
+    page.get_by_role("button", name="+ Trader").click()
+    page.get_by_role("button", name="Take Underlying away").click()
+    expect(page.get_by_role("table", name="Position", exact=True).get_by_text("Mixed").first).to_be_visible()
+
+
+def test_a_page_that_cannot_be_shown_can_be_left(page):
+    page.get_by_role("button", name="+ New page").click()
+    page.evaluate("""() => {
+        const kept = JSON.parse(localStorage.getItem("pages"));
+        kept.pages[1].rows = ["Weather"];
+        localStorage.setItem("pages", JSON.stringify(kept));
+    }""")
+    page.reload()
+    expect(page.get_by_role("alert")).to_contain_text("'Weather'")
+    page.get_by_role("button", name="Remove page").click()
+    expect(page.get_by_role("table").first).to_be_visible()
 
 
 def test_a_problem_hides_the_old_figures_until_it_is_put_right(page, book_files):
