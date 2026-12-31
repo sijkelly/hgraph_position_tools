@@ -1,5 +1,6 @@
 // Draws what the server has worked out. No sums here: they are in pivot.py, with tests.
 import { find, make } from "./elements.js";
+import { load } from "./pages.js";
 import { asked, showPosition, startPages } from "./pivot.js";
 
 const EVERY = 5000;
@@ -45,5 +46,6 @@ async function refresh() {
   timer = setTimeout(refresh, EVERY);
 }
 
+await load();
 startPages(refresh);
 refresh();

@@ -6,12 +6,14 @@ the same browser cannot read the book.  With it, nobody sees a figure before the
 """
 
 import json
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
 from urllib.parse import parse_qsl, urlsplit
 
 from hgraph_position.access import NoAccess
+from hgraph_position.page_store import LARGEST, PagesChanged, PageStore
 
 if TYPE_CHECKING:  # only installed where people sign in
     from hgraph_position.sign_in import Reply, SignIn
@@ -34,12 +36,14 @@ def make_server(
     figures: Callable[[Mapping[str, str], str | None], dict[str, Any]],
     sign_in: "SignIn | None" = None,
     listen: str = "127.0.0.1",
+    pages: PageStore | None = None,
 ) -> ThreadingHTTPServer:
     """
     :param port: 0 for any that is free.
     :param figures: Works out what to show for the query of each request and the user ID of who asks, which is ``None``
         without sign-in.  A ``ValueError``, ``OSError`` or ``NoAccess`` is shown on the screen.
     :param listen: The address to listen on.  Any but this computer's own needs sign-in.
+    :param pages: Where to keep the pages of whoever is signed in.  Without it their browser does.
     """
     if sign_in is None and listen != "127.0.0.1":
         raise ValueError("Without sign-in, only this computer may be answered")
@@ -53,6 +57,9 @@ def make_server(
         def do_POST(self) -> None:
             self._answer("POST")
 
+        def do_PUT(self) -> None:
+            self._answer("PUT")
+
         def _answer(self, method: str) -> None:
             here, asked = server.server_port, urlsplit(self.path)
             hosts = (sign_in.host,) if sign_in else (f"127.0.0.1:{here}", f"localhost:{here}")
@@ -64,14 +71,16 @@ def make_server(
                 cookies = self.headers.get("Cookie", "")
                 if reply := sign_in.answer(method, asked.path, query, cookies):
                     return self._reply(reply)
-                if asked.path in ("/", "/figures"):
+                if asked.path in ("/", "/figures", "/pages"):
                     person = sign_in.person(cookies)
                     if person is None and asked.path == "/":
                         return self._reply(sign_in.to_sign_in())
                     if person is None:
                         return self._json(401, {"problem": "Sign in again"})
                     user_id, signed_in = person.user_id, {"signed_in": person.name}
-            if method != "GET":
+            if asked.path == "/pages" and method in ("GET", "PUT"):
+                self._pages(method, user_id)
+            elif method != "GET":
                 self._send(405, "text/plain", b"Not allowed")
             elif asked.path == "/figures":
                 try:
@@ -86,6 +95,26 @@ def make_server(
                 self._send(200, kind, files(__package__).joinpath("screen", name).read_bytes())
             else:
                 self._send(404, "text/plain", b"Not found")
+
+        def _pages(self, method: str, user_id: str | None) -> None:
+            if pages is None or user_id is None:
+                return self._json(200, {"version": None}) if method == "GET" else self._json(405, {"problem": "No"})
+            try:
+                if method == "GET":
+                    return self._json(200, pages.read(user_id))
+                length = self.headers.get("Content-Length", "")
+                if not length.isascii() or not length.isdigit() or int(length) > LARGEST:
+                    return self._json(413, {"problem": "They are too large"})
+                self._json(200, pages.save(user_id, self.rfile.read(int(length))))
+            except PagesChanged:
+                self._json(409, {"problem": "They were changed in another window"})
+            except NoAccess as exc:
+                self._json(403, {"problem": str(exc)})
+            except ValueError as exc:
+                self._json(500, {"problem": str(exc)})
+            except OSError as exc:
+                print(f"The pages of {user_id} cannot be read or saved: {exc}", file=sys.stderr)  # it names files
+                self._json(500, {"problem": "The server cannot read or write them"})
 
         def _reply(self, reply: "Reply") -> None:
             self._send(reply.status, _HTML, reply.body.encode(), reply.headers)
