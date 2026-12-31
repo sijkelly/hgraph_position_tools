@@ -1,0 +1,4 @@
+{
+  "terry.trader@example.com": {"traders": ["TRADER ONE"]},
+  "sam.sales@example.com": {"everything": true}
+}

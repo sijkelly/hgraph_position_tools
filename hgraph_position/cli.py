@@ -12,6 +12,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
+from hgraph_position.access import EVERYTHING, Access, NoAccess, read_people, seen_by
 from hgraph_position.deals import Deal, LeftOut, read_deals
 from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grid
@@ -61,19 +62,51 @@ def figures(
     asked: Mapping[str, str] = MappingProxyType({}),
     book_field: str = "",
     risks: Mapping[str, Risk] = MappingProxyType({}),
+    access: Access = EVERYTHING,
 ) -> dict[str, Any]:
     """Read the files again and return what the screen shows.
 
     :param day: Today if it is not given.
     :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.
     :param risks: The latest risk of each deal, by its reference.
+    :param access: Whose deals to count.
     """
     layout = read_layout(asked)
     deals, left_out, cancelled, lots = _read(deals_file, lots_file, book_field)
-    return grid(deals, left_out, lots, day or date.today(), layout, risks, cancelled)
+    seen, unread, seen_risks, warnings = seen_by(access, deals, left_out, risks, cancelled)
+    shown = grid(seen, unread, lots, day or date.today(), layout, seen_risks, cancelled)
+    sees = "" if access.traders is None else ", ".join(sorted(access.traders))
+    return {**shown, "sees": sees, "warning": ". ".join(warnings)}
+
+
+def _access(people: Path | None, user_id: str | None) -> Access:
+    """Look a person up in the file as it is now, so that taking somebody out of it works at once."""
+    if people is None:
+        return EVERYTHING
+    try:
+        found = read_people(json.loads(people.read_text("utf-8"))).get(user_id or "")
+    except (OSError, ValueError) as exc:
+        print(f"Nobody can see anything until {people} is put right: {exc}", file=sys.stderr)  # it names people
+        raise NoAccess("The list of who may see what cannot be read, so nothing is shown") from exc
+    if found is None:
+        raise NoAccess(f"You have not been given any positions to see. Your user ID is {user_id}")
+    return found
 
 
 def _serve(options: argparse.Namespace) -> int:
+    sign_in = None
+    if options.public_url:
+        try:
+            from hgraph_position.sign_in import SignIn
+
+            sign_in = SignIn(options.public_url)
+            read_people(json.loads(options.people.read_text("utf-8")))
+        except ImportError:
+            print('Sign-in is not installed: pip install "hgraph-position-tools[sign-in]"', file=sys.stderr)
+            return 1
+        except (OSError, ValueError) as exc:
+            print(f"Sign-in is not set up: {exc}", file=sys.stderr)
+            return 1
     feeds = []
     received = Risks()
     if options.kafka:
@@ -87,17 +120,20 @@ def _serve(options: argparse.Namespace) -> int:
     for feed in feeds:
         feed.start()
 
-    def shown(asked: Mapping[str, str]) -> dict[str, Any]:
+    def shown(asked: Mapping[str, str], user_id: str | None) -> dict[str, Any]:
+        access = _access(options.people, user_id)
         # Before anything is read, so that they are never too hopeful
         warnings = [feed.warning for feed in feeds if feed.warning]
         risks = read_risks(options.risk) if options.risk else received
-        found = figures(options.deals, options.lots, options.as_of, asked, options.book_field, risks.latest())
+        found = figures(options.deals, options.lots, options.as_of, asked, options.book_field, risks.latest(), access)
+        if found["warning"]:
+            warnings.append(found["warning"])
         if risks.unread:
             warnings.append(f"{risks.unread} risk and profit messages could not be read")
         return {**found, "warning": ". ".join(warnings)}
 
-    with make_server(options.serve, shown) as server:
-        print(f"Open http://localhost:{server.server_port} (Ctrl+C to stop)", flush=True)
+    with make_server(options.serve, shown, sign_in, options.listen) as server:
+        print(f"Open {options.public_url or f'http://localhost:{server.server_port}'} (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -113,7 +149,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--deals", type=Path, required=True, help="Deal requests, one JSON message a line")
     parser.add_argument("--lots", type=Path, help="JSON file of the lot size of each underlying that is traded in lots")
     parser.add_argument("--as-of", type=date.fromisoformat, help="Day to work it out for (default: today)")
-    parser.add_argument("--serve", type=int, metavar="PORT", help="Show it at this port on this computer instead")
+    parser.add_argument("--serve", type=int, metavar="PORT", help="Show it in a browser at this port instead")
+    parser.add_argument("--public-url", metavar="URL", help="Make people sign in with the company, at this address")
+    parser.add_argument("--people", type=Path, help="JSON file of whose deals each person who signs in may see")
+    parser.add_argument("--listen", default="127.0.0.1", metavar="ADDRESS", help="Listen here (default: this computer)")
     parser.add_argument("--book-field", default="", help="Which of a deal's extraFields is its book, to group by it")
     parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
     parser.add_argument("--topic", help="The Kafka topic the deals arrive on")
@@ -123,6 +162,10 @@ def main(arguments: Sequence[str] | None = None) -> int:
     options = parser.parse_args(arguments)
     if bool(options.kafka) != bool(options.topic) or (options.kafka and options.serve is None):
         parser.error("--kafka, --topic and --serve go together")
+    if bool(options.public_url) != bool(options.people) or (options.public_url and options.serve is None):
+        parser.error("--public-url, --people and --serve go together")
+    if options.listen != "127.0.0.1" and not options.public_url:
+        parser.error("--listen needs --public-url: without sign-in, only this computer may be answered")
     if options.risk and options.serve is None:
         parser.error("--risk is only shown with --serve")
     if options.risk_topic and not options.kafka:

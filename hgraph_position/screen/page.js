@@ -4,7 +4,9 @@ import { asked, showPosition, startPages } from "./pivot.js";
 
 const EVERY = 5000;
 
-function show({ position, left_out, risk_as_of, warning = "" }) {
+function show({ position, left_out, risk_as_of, sees = "", warning = "" }) {
+  find("sees").hidden = sees === "";
+  find("sees").textContent = `Only the deals of ${sees}`;
   find("warning").textContent = warning;
   showPosition(position, risk_as_of);
   const items = left_out.map(({ reference, reason }) => make("li", { text: `${reference}: ${reason}` }));
@@ -24,6 +26,10 @@ async function refresh() {
     const data = await answer.json();
     // The trader has changed the page since this was asked for
     if (mine !== latest) return;
+    // The session is over. Most people are let straight back in, since their company still has them signed in
+    if (answer.status === 401) return location.reload();
+    find("who").hidden = !data.signed_in;
+    find("signed-in").textContent = `Signed in as ${data.signed_in}`;
     if (answer.ok) show(data);
     else problem = data.problem;
   } catch {

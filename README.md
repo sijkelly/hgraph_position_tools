@@ -23,7 +23,7 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --lots examples/lo
   trades.
 - **Risk and profit** are what the ETRM worked out for each deal. See below.
 - Without `--serve` it prints the position instead.
-- **It answers only the computer it runs on**, because it has no sign-in yet.
+- **It answers only the computer it runs on**, unless people sign in with their company. See below.
 - **Lots** say how large one lot is, and in which unit. An underlying without one shows in its own unit.
 - The latest version of a deal counts, repeats are ignored and a cancelled deal is gone.
 - Months that are over are left out. Different units and currencies are never added together.
@@ -32,10 +32,36 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --lots examples/lo
 
 - **Rows** are any of underlying, book, trader, portfolio, counterparty, type and deal, one inside another. Months,
   quarters, books, traders or types go **across**. Drag the groups and the rows, or use their arrows.
-- Each **page** remembers its own layout, in that browser only until there is a sign-in.
+- Each **page** remembers its own layout, in that browser only, also after signing in.
 - Only one underlying in one unit is ever added up. Anything else shows as "Mixed": open the row to see its parts.
 - A deal without a trader, for example, is under "Not given". Which of `extraFields` holds the book is the customer's
   choice, so name it: `--book-field "OMS Book"` for the examples.
+
+## Signing in with the company
+
+With `--public-url`, everybody signs in with their company's own identity provider (Microsoft Entra ID, Okta,
+Keycloak...), and sees only what the people file gives them:
+
+```bash
+pip install "hgraph-position-tools[sign-in]"
+OIDC_ISSUER=https://login.example.com OIDC_CLIENT_ID=position-tool OIDC_CLIENT_SECRET=... \
+  hgraph-position --deals book.jsonl --serve 8020 --public-url https://positions.example.com --people people.json
+```
+
+- The company registers the tool at its provider as a **web application**, with `<public URL>/auth/callback` to come back
+  to and `<public URL>/signed-out` after signing out. `docs/sign-in.md` in `hgraph_platform_tools` says what else each
+  provider needs, and which other settings there are, such as `OIDC_USER_CLAIM` and `OIDC_SCOPE`. The order management
+  system uses the same provider and the same code, so people sign in once for both.
+- **The people file** gives each user ID the traders whose deals they see, by the name on the deals, or everything:
+  `{"terry@example.com": {"traders": ["TRADER ONE"]}, "sam@example.com": {"everything": true}}`. It is read each time, so
+  a change works at once. Someone who is not in it is told their user ID and sees no figures.
+- Deals that cannot be read do not say whose they are. Whoever sees only some traders is told how many there are, not
+  which.
+- Someone whose company account is switched off is out within five minutes, if the provider gives refresh tokens
+  (`OIDC_SCOPE="openid profile offline_access"` at many).
+- The tool speaks plain HTTP. Put it behind a web server that adds HTTPS and passes the `Host` header on unchanged. If
+  that is on another computer, or this runs in a container, add `--listen 0.0.0.0`, and let nothing else reach the port.
+- Tried with Keycloak. Not yet with Entra ID, Okta or Auth0.
 
 ## Risk and profit from the ETRM
 
@@ -96,5 +122,5 @@ been processed yet, and the ETRM may refuse them.
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `sign_in.py` signs people in, `access.py` says whose deals they see, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |

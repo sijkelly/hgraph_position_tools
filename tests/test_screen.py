@@ -1,14 +1,13 @@
-"""The screen in a real browser.  ``CHROMIUM_PATH`` uses one already installed instead of Playwright's own."""
+"""The screen in a real browser."""
 
 import http.client
-import os
 import shutil
 import threading
 from datetime import date
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 from hgraph_position.cli import figures, read_risks
 from hgraph_position.server import make_server
@@ -25,7 +24,7 @@ def book_files(tmp_path):
 
 @pytest.fixture
 def port(book_files):
-    def shown(asked):
+    def shown(asked, _user_id):
         warning = book_files / "warning"
         deals, lots, risk = (book_files / name for name in ("deals.jsonl", "lots.json", "risk.jsonl"))
         found = figures(deals, lots, date(2026, 12, 31), asked, "OMS Book", read_risks(risk).latest())
@@ -38,14 +37,6 @@ def port(book_files):
     server.shutdown()
     server.server_close()
     thread.join()
-
-
-@pytest.fixture(scope="module")
-def browser():
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_PATH"))
-        yield browser
-        browser.close()
 
 
 @pytest.fixture
