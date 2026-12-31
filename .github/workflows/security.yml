@@ -1,6 +1,6 @@
 name: Security
 
-# Looks for known vulnerabilities: in the packages uv.lock pins, and in our own code.
+# Looks for known vulnerabilities: in the packages an install brings today, and in our own code.
 # Every day as well as on a change, because most are found in a version long after it was released. A daily run
 # that fails is emailed by GitHub to whoever last changed the schedule below.
 on:
@@ -21,11 +21,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
 
-      # Upgrade one it names with: uv lock --upgrade-package NAME
+      # An install takes the newest versions, so one it names either has no fix yet or is held back by another
       # Leaves out our own hgraph-sign-in: it comes from a commit, which has no hash to check
       - name: Known vulnerabilities in the packages
         run: |
-          uv export --frozen --all-extras --no-emit-project --no-emit-package hgraph-sign-in \
+          uv export --all-extras --no-emit-project --no-emit-package hgraph-sign-in \
             --output-file "$RUNNER_TEMP/packages.txt" --quiet
           uvx pip-audit@2.10.1 --requirement "$RUNNER_TEMP/packages.txt" --require-hashes --disable-pip
 
