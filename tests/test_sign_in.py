@@ -119,7 +119,7 @@ def tool(company, tmp_path, monkeypatch):
     thread = threading.Thread(target=main, args=([*options, "--public-url", f"http://localhost:{port}"],))
     thread.start()
     assert started.wait(5)
-    yield argparse.Namespace(url=f"http://localhost:{port}", port=port, people=people)
+    yield argparse.Namespace(url=f"http://localhost:{port}", port=port, people=people, pages=tmp_path / "pages")
     servers[0].shutdown()
     thread.join()
 
@@ -159,6 +159,75 @@ def test_signing_out_ends_the_session(tool, page):
     assert _ask(tool, Cookie=f"{session['name']}={session['value']}")[0] == 401
     page.get_by_role("link", name="Sign in again").click()
     expect(page.get_by_text("Signed in as")).to_be_visible()
+
+
+def _name_page(page, name):
+    with page.expect_response(lambda answer: answer.request.method == "PUT") as saved:
+        page.get_by_label("Page name").fill(name)
+    return saved.value.status
+
+
+def test_a_persons_pages_follow_them_and_are_nobody_elses(tool, browser, company):
+    def signed_in(user):
+        company.user = user
+        page = browser.new_context().new_page()
+        page.goto(tool.url)
+        expect(page.get_by_role("button", name="+ New page")).to_be_visible()
+        return page
+
+    first = signed_in("terry")
+    assert _name_page(first, "Morning") == 200
+    first.reload()
+    assert _name_page(first, "Gas") == 200
+    assert first.evaluate("localStorage.length") == 0
+    elsewhere, other = signed_in("terry"), signed_in("sam")
+    expect(elsewhere.get_by_role("button", name="Gas")).to_be_visible()
+    expect(other.get_by_role("button", name="Page 1")).to_be_visible()
+    # The first window does not know of this change, so it must not undo it
+    assert _name_page(elsewhere, "Oil") == 200
+    assert _name_page(first, "Power") == 409
+    expect(first.get_by_text("changed in another window")).to_be_visible()
+    first.reload()
+    expect(first.get_by_role("button", name="Oil")).to_be_visible()
+    for each in (first, elsewhere, other):
+        each.context.close()
+
+
+def test_pages_that_cannot_be_read_do_not_hide_the_figures_and_are_not_replaced(tool, page):
+    page.goto(tool.url)
+    assert _name_page(page, "Gas") == 200
+    (file,) = tool.pages.iterdir()
+    file.write_text("{")
+    page.reload()
+    expect(page.get_by_text("Your pages could not be loaded")).to_be_visible()
+    expect(page.get_by_role("table", name="Position")).to_be_visible()
+    page.get_by_label("Page name").fill("New")
+    page.wait_for_timeout(600)
+    assert file.read_text() == "{"
+
+
+def test_a_failed_save_is_tried_again(tool, page):
+    page.goto(tool.url)
+    page.route("**/pages", lambda route: route.abort())
+    page.get_by_label("Page name").fill("Gas")
+    expect(page.get_by_text("not saved yet")).to_be_visible()
+    page.unroute("**/pages")
+    expect(page.get_by_text("not saved yet")).to_be_hidden(timeout=8000)
+    page.reload()
+    expect(page.get_by_role("button", name="Gas")).to_be_visible()
+
+
+def test_pages_need_a_session_and_access(tool, page, company):
+    assert _ask(tool, path="/pages")[0] == _ask(tool, "PUT", "/pages")[0] == 401
+    company.user = "mallory"
+    page.goto(tool.url)
+    expect(page.get_by_role("alert")).to_contain_text("Your user ID is mallory")
+    (session,) = page.context.cookies()
+    cookie = f"{session['name']}={session['value']}"
+    assert _ask(tool, path="/pages", Cookie=cookie)[0] == 403
+    assert _ask(tool, "PUT", "/pages", Cookie=cookie, **{"Content-Length": "0"})[0] == 403
+    assert _ask(tool, "PUT", "/pages", Cookie=cookie, **{"Content-Length": "9999999"})[0] == 413
+    assert not tool.pages.exists()
 
 
 def test_someone_without_access_sees_no_figures(tool, page, company):
@@ -238,7 +307,9 @@ def test_without_sign_in_no_other_computer_is_answered():
         make_server(0, lambda asked, user_id: {}, None, "0.0.0.0")
 
 
-@pytest.mark.parametrize("extra", [["--public-url", "https://a.example"], ["--people", "p"], ["--listen", "0.0.0.0"]])
+@pytest.mark.parametrize(
+    "extra", [["--public-url", "https://a.example"], ["--people", "p"], ["--listen", "0.0.0.0"], ["--pages", "p"]]
+)
 def test_options_that_do_not_go_together_are_refused(extra, capsys):
     with pytest.raises(SystemExit):
         main(["--deals", "d", "--serve", "0", *extra])

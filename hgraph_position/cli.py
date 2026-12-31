@@ -18,6 +18,7 @@ from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grid
 from hgraph_position.journal import Journal
 from hgraph_position.lots import Lot, read_lots
+from hgraph_position.page_store import PageStore
 from hgraph_position.pivot import read_layout
 from hgraph_position.risk import Risk, Risks
 from hgraph_position.server import make_server
@@ -132,7 +133,11 @@ def _serve(options: argparse.Namespace) -> int:
             warnings.append(f"{risks.unread} risk and profit messages could not be read")
         return {**found, "warning": ". ".join(warnings)}
 
-    with make_server(options.serve, shown, sign_in, options.listen) as server:
+    pages = None
+    if sign_in:
+        folder = options.pages or options.deals.parent / "pages"
+        pages = PageStore(folder, lambda user_id: _access(options.people, user_id))
+    with make_server(options.serve, shown, sign_in, options.listen, pages) as server:
         print(f"Open {options.public_url or f'http://localhost:{server.server_port}'} (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()
@@ -152,6 +157,12 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--serve", type=int, metavar="PORT", help="Show it in a browser at this port instead")
     parser.add_argument("--public-url", metavar="URL", help="Make people sign in with the company, at this address")
     parser.add_argument("--people", type=Path, help="JSON file of whose deals each person who signs in may see")
+    parser.add_argument(
+        "--pages",
+        type=Path,
+        metavar="FOLDER",
+        help="Keep the pages of whoever signs in here (default: pages, beside the deals)",
+    )
     parser.add_argument("--listen", default="127.0.0.1", metavar="ADDRESS", help="Listen here (default: this computer)")
     parser.add_argument("--book-field", default="", help="Which of a deal's extraFields is its book, to group by it")
     parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
@@ -164,6 +175,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         parser.error("--kafka, --topic and --serve go together")
     if bool(options.public_url) != bool(options.people) or (options.public_url and options.serve is None):
         parser.error("--public-url, --people and --serve go together")
+    if options.pages and not options.public_url:
+        parser.error("--pages needs --public-url: without sign-in, the browser keeps them")
     if options.listen != "127.0.0.1" and not options.public_url:
         parser.error("--listen needs --public-url: without sign-in, only this computer may be answered")
     if options.risk and options.serve is None:

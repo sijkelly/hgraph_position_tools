@@ -32,7 +32,8 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --lots examples/lo
 
 - **Rows** are any of underlying, book, trader, portfolio, counterparty, type and deal, one inside another. Months,
   quarters, books, traders or types go **across**. Drag the groups and the rows, or use their arrows.
-- Each **page** remembers its own layout, in that browser only, also after signing in.
+- Each **page** remembers its own layout. Whoever signs in finds their pages on any computer. Without sign-in they are
+  only in that browser.
 - Only one underlying in one unit is ever added up. Anything else shows as "Mixed": open the row to see its parts.
 - A deal without a trader, for example, is under "Not given". Which of `extraFields` holds the book is the customer's
   choice, so name it: `--book-field "OMS Book"` for the examples.
@@ -59,6 +60,9 @@ OIDC_ISSUER=https://login.example.com OIDC_CLIENT_ID=position-tool OIDC_CLIENT_S
   which.
 - Someone whose company account is switched off is out within five minutes, if the provider gives refresh tokens
   (`OIDC_SCOPE="openid profile offline_access"` at many).
+- **Each person's pages** are kept in the folder `pages` beside the deals file, or in `--pages FOLDER`, one file a person.
+  They hold names from the deals, so protect and back them up like the deals. Changes made in two windows at once are
+  never mixed: the second is told to reload. Pages made in a browser before signing in are not carried over.
 - The tool speaks plain HTTP. Put it behind a web server that adds HTTPS and passes the `Host` header on unchanged. If
   that is on another computer, or this runs in a container, add `--listen 0.0.0.0`, and let nothing else reach the port.
 - Tried with Keycloak. Not yet with Entra ID, Okta or Auth0.
@@ -84,7 +88,7 @@ them up.** It needs one JSON message for each deal, futures and swaps too, after
   made since the deal was done, below zero for a loss. All are for the whole deal, with our side's sign.
 - Vega, theta and profit have a total for each currency. It says how many deals are missing from it.
 - `underlying` is what the risk is hedged with, so that swaps, futures and options on one thing add up.
-- A new message replaces the last. Figures for another version of a deal is not used, and a deal with none shows as
+- A new message replaces the last. Figures for another version of a deal are not used, and a deal with none shows as
   "Waiting", never as nothing. An option is only in these figures, not in the position.
 - They come from a file with `--risk`, or live with `--risk-topic NAME` beside `--kafka`. Nothing keeps a copy of the
   topic, so it must hold the latest message of every deal: use the reference as the key and let Kafka compact it.
@@ -122,5 +126,5 @@ been processed yet, and the ETRM may refuse them.
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `sign_in.py` signs people in, `access.py` says whose deals they see, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `sign_in.py` signs people in, `access.py` says whose deals they see, `page_store.py` keeps their pages, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |
