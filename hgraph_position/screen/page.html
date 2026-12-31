@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <title>Position</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="page.css" />
+    <script src="page.js" type="module"></script>
+  </head>
+  <body>
+    <main>
+      <p id="problem" role="alert" hidden></p>
+      <div id="figures" hidden>
+        <h1>Position</h1>
+        <div class="scroll"><table id="position" aria-label="Position"></table></div>
+        <h1>Profit and loss</h1>
+        <div class="scroll"><table id="profit" aria-label="Profit and loss"></table></div>
+        <p class="note">
+          Since each deal was made, at the prices in the prices file. Months that are over are not shown.
+        </p>
+        <section id="left-out" aria-label="Not in these figures" hidden>
+          <h2>Not in these figures</h2>
+          <ul></ul>
+        </section>
+      </div>
+      <p id="updated" class="note"></p>
+    </main>
+  </body>
+</html>
