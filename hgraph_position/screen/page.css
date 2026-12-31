@@ -1,5 +1,6 @@
 /* The order management system's colours */
 :root { color-scheme: dark; font: 14px/1.4 system-ui, sans-serif; background: #1d2930; color: #dde4e8; }
+[hidden] { display: none !important; }
 main { max-width: 1500px; margin: 0 auto; padding: 24px; }
 h1 { font-size: 18px; margin: 24px 0 12px; }
 h1:first-child { margin-top: 0; }
@@ -19,6 +20,8 @@ small { display: block; font-weight: 400; color: #a3b3bd; }
 #left-out, #warning, #problem { padding: 12px; border: 1px solid #5e4718; border-radius: 8px; background: #33260f; color: #ffd48a; }
 #left-out ul { margin: 0; padding-left: 18px; }
 #problem { border-color: #6e332e; background: #3a1c1a; color: #ffb4a9; }
+a { color: #8fc7ff; }
+#who { float: right; align-items: center; }
 .choices { display: flex; flex-wrap: wrap; gap: 6px; }
 .arrange { display: flex; flex-wrap: wrap; gap: 12px 32px; margin: 12px 0; }
 .arrange h2 { font-size: 12px; font-weight: 500; color: #a3b3bd; }
