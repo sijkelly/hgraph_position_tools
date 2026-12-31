@@ -6,7 +6,7 @@ import uuid
 import pytest
 
 from hgraph_position.deals import read_deals
-from hgraph_position.feed import Feed, kafka_topic
+from hgraph_position.feed import Feed, FeedProblem, kafka_topic
 from hgraph_position.journal import Journal
 from hgraph_position.risk import Risks
 
@@ -92,11 +92,21 @@ def test_the_feed_warns_until_everything_sent_is_read(path, run):
 
 
 def test_the_feed_says_what_is_wrong_and_recovers(path, run):
-    topics = [FakeTopic([b'{"a": 1}'], ConnectionError("The line is down"))]
-    feed = run(lambda: topics.pop(0) if topics else FakeTopic(ConnectionError("The line is down")), Journal(path))
+    topics = [FakeTopic([b'{"a": 1}'], FeedProblem("The line is down"))]
+    feed = run(lambda: topics.pop(0) if topics else FakeTopic(FeedProblem("The line is down")), Journal(path))
     _until(lambda: feed.warning == "New deals are not arriving: The line is down")
     topics.append(FakeTopic([b'{"a": 1}', b'{"a": 2}']))
     _until(lambda: path.read_text() == '{"a": 1}\n{"a": 2}\n')
+
+
+def test_the_screen_is_not_told_what_an_unknown_error_names(path, run, caplog):
+    def connect():
+        raise OSError("No such file: '/secrets/broker.key'")
+
+    feed = run(connect, Journal(path))
+    _until(lambda: "not arriving" in feed.warning)
+    assert feed.warning == "New deals are not arriving: the log of the server says why"
+    assert "/secrets/broker.key" in caplog.text
 
 
 needs_kafka = pytest.mark.skipif(not KAFKA, reason="TEST_KAFKA is not set")
@@ -118,7 +128,7 @@ def test_deals_arrive_from_a_real_broker_and_are_read_again_after_a_restart(path
 
     for number in range(5):
         send(number)
-    feed = run(lambda: kafka_topic(KAFKA, name), Journal(path))
+    feed = run(lambda: kafka_topic({"bootstrap_servers": KAFKA}, name), Journal(path))
     _until(lambda: feed.warning == "")
     assert len(path.read_text().splitlines()) == 5
     send(5)
@@ -126,7 +136,7 @@ def test_deals_arrive_from_a_real_broker_and_are_read_again_after_a_restart(path
     producer.close()
 
     other = tmp_path / "other.jsonl"
-    second = run(lambda: kafka_topic(KAFKA, name), Journal(other))
+    second = run(lambda: kafka_topic({"bootstrap_servers": KAFKA}, name), Journal(other))
     _until(lambda: second.warning == "")
     assert sorted(other.read_text().splitlines()) == sorted(path.read_text().splitlines())
     assert len(read_deals(other.read_text().split("\n"))[1]) == 6  # they are not whole deals, and are named
@@ -148,7 +158,7 @@ def test_risk_arrives_from_a_real_broker_and_the_latest_counts(run):
         producer.send(name, json.dumps(found).encode(), key=str(hour).encode()).get(10)
     producer.close()
     risks = Risks()
-    feed = run(lambda: kafka_topic(KAFKA, name), risks)
+    feed = run(lambda: kafka_topic({"bootstrap_servers": KAFKA}, name), risks)
     _until(lambda: feed.warning == "")
     assert risks.latest()["D1"].as_of.hour == 12
 
@@ -157,11 +167,11 @@ def test_risk_arrives_from_a_real_broker_and_the_latest_counts(run):
 def test_a_topic_that_does_not_exist_is_said_and_not_made():
     name = f"none-{uuid.uuid4()}"
     for _ in range(2):
-        with pytest.raises(ConnectionError, match=f"no topic called {name}"):
-            kafka_topic(KAFKA, name)
+        with pytest.raises(FeedProblem, match=f"no topic called {name}"):
+            kafka_topic({"bootstrap_servers": KAFKA}, name)
 
 
 def test_a_broker_that_is_not_there_is_an_error(monkeypatch):
     monkeypatch.setattr("hgraph_position.feed._KAFKA_TIMEOUT_MS", 500)
     with pytest.raises(Exception):
-        kafka_topic("127.0.0.1:1", "deals")
+        kafka_topic({"bootstrap_servers": "127.0.0.1:1"}, "deals")
