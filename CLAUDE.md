@@ -9,6 +9,8 @@ The trader's position tool. `README.md` says what it does and what is missing.
 - The screen only draws: every sum is in `pivot.py`, with tests. It sets names as text, never as HTML.
 - The tool does no pricing. The ETRM sends the risk and profit of each deal, and the tool adds it up.
 - Never guess: what cannot be counted or valued is named, with the reason, and is never shown as zero.
+- Nothing is answered without the company's sign-in, except to the same computer. `tests/test_closed_by_default.py`
+  finds every address in the code and fails if a new one is open; never add to its list to make it pass.
 - Every module declares `__all__`. Tests are pytest functions, not classes.
 - This repository is public: no secrets, customer data or real deals.
 - Work on a branch and open a pull request with one purpose. These must pass, and CI runs them:
