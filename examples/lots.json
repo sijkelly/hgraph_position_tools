@@ -1,0 +1,5 @@
+{
+  "NG_NYMEX": {"unit": "MMBTU", "size": 10000},
+  "NG FUTURE NYMEX": {"unit": "MMBTU", "size": 10000},
+  "WTI_NYMEX": {"unit": "BBL", "size": 1000}
+}

@@ -18,7 +18,7 @@ EXAMPLES = Path(__file__).parents[1] / "examples"
 
 @pytest.fixture
 def book_files(tmp_path):
-    for name in ("deals.jsonl", "prices.json", "risk.jsonl"):
+    for name in ("deals.jsonl", "lots.json", "risk.jsonl"):
         shutil.copy(EXAMPLES / name, tmp_path / name)
     return tmp_path
 
@@ -27,8 +27,8 @@ def book_files(tmp_path):
 def port(book_files):
     def shown(asked):
         warning = book_files / "warning"
-        deals, prices, risk = (book_files / name for name in ("deals.jsonl", "prices.json", "risk.jsonl"))
-        found = figures(deals, prices, date(2026, 12, 31), asked, "OMS Book", read_risks(risk).latest())
+        deals, lots, risk = (book_files / name for name in ("deals.jsonl", "lots.json", "risk.jsonl"))
+        found = figures(deals, lots, date(2026, 12, 31), asked, "OMS Book", read_risks(risk).latest())
         return {**found, "warning": warning.read_text() if warning.exists() else ""}
 
     server = make_server(0, shown)
@@ -69,11 +69,17 @@ def test_positions_are_in_lots_and_signed(page):
     expect(page.get_by_role("columnheader", name="Jan 27").first).to_be_visible()
 
 
-def test_profit_has_its_price_and_says_what_is_missing(page):
-    expect(_cells(page, "Profit and loss", "NG_NYMEX").nth(2)).to_have_text("+4,800at 3.6")
-    expect(_cells(page, "Profit and loss", "WTI_NYMEX").nth(0)).to_have_text("No price")
-    expect(page.get_by_role("row", name="All in USD")).to_contain_text("without 2 not valued")
-    expect(page.get_by_role("region", name="Not in these figures")).to_contain_text("ORD-6-F1: Options")
+def test_profit_is_added_up_with_a_total_that_says_what_is_missing(page):
+    page.get_by_role("button", name="Profit", exact=True).click()
+    gas = _cells(page, "Position", "NG_NYMEX")
+    expect(gas.nth(2)).to_have_text("+4,800")  # January: 3,800 and 1,000
+    total = page.get_by_role("row", name="All in USD")
+    expect(total).to_contain_text("without 1 waiting for the ETRM")
+    expect(total.get_by_role("cell").first).to_have_text("+81,550")
+
+
+def test_what_is_not_in_the_position_is_named(page):
+    expect(page.get_by_role("region", name="Not in these figures")).to_contain_text("ORD-6-F1: An option")
 
 
 def _names(page):
@@ -151,7 +157,7 @@ def test_the_risk_the_etrm_sent_is_added_up(page):
     page.get_by_role("button", name="+ New page").click()
     page.get_by_role("button", name="+ Book").click()
     page.get_by_role("button", name="Take Underlying away").click()
-    expect(page.get_by_text("without 1 waiting for risk")).to_be_visible()
+    expect(page.get_by_text("without 1 waiting for the ETRM").first).to_be_visible()
 
 
 def test_a_page_that_cannot_be_shown_can_be_left(page):
@@ -169,12 +175,12 @@ def test_a_page_that_cannot_be_shown_can_be_left(page):
 
 def test_a_problem_hides_the_old_figures_until_it_is_put_right(page, book_files):
     expect(page.get_by_role("table").first).to_be_visible()
-    prices = book_files / "prices.json"
-    good = prices.read_text()
-    prices.write_text('{"NG_NYMEX": {}}')
-    expect(page.get_by_role("alert")).to_contain_text("needs a unit and a currency", timeout=8000)
+    lots = book_files / "lots.json"
+    good = lots.read_text()
+    lots.write_text('{"NG_NYMEX": {}}')
+    expect(page.get_by_role("alert")).to_contain_text("needs a unit and a size", timeout=8000)
     expect(page.get_by_role("table").first).to_be_hidden()
-    prices.write_text(good)
+    lots.write_text(good)
     expect(page.get_by_role("table").first).to_be_visible(timeout=8000)
 
 

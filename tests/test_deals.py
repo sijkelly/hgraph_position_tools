@@ -67,10 +67,7 @@ def test_a_strip_uses_its_months_and_not_its_averages():
         {"month": "2027-02", "quantity": 1.0, "totalQuantity": 8000.0, "price": 3.1},
     ]
     deal = read_deal({**SWAP, "endDate": "2027-02-28", "months": months})
-    assert [(each.month, each.amount, each.price) for each in deal.deliveries] == [
-        ("2027-01", 1000.0, 3.5),
-        ("2027-02", 8000.0, 3.1),
-    ]
+    assert [(each.month, each.amount) for each in deal.deliveries] == [("2027-01", 1000.0), ("2027-02", 8000.0)]
 
 
 def test_a_future_is_in_its_contract_month():
@@ -79,7 +76,7 @@ def test_a_future_is_in_its_contract_month():
     }
     deal = read_deal({**future, "instrument": "GAS FUTURE", "contractMonth": "2027-02", "lots": 1, "price": 3.2})
     assert deal.underlying == "GAS FUTURE"
-    assert [(each.month, each.price) for each in deal.deliveries] == [("2027-02", 3.2)]
+    assert [(each.month, each.amount) for each in deal.deliveries] == [("2027-02", 9000.0)]
 
 
 def test_peak_power_is_an_underlying_of_its_own():
@@ -93,10 +90,8 @@ def test_peak_power_is_an_underlying_of_its_own():
         ({"action": "replace"}, "action 'replace' is not known"),
         ({"totalQuantity": None}, "totalQuantity is not a number"),
         ({"totalQuantity": float("nan")}, "totalQuantity is not a number"),
-        ({"fixedPrice": "3"}, "fixedPrice is not a number"),
-        ({"priceUnit": "THERM"}, "in MMBTU but its price is per THERM"),
+        ({"totalQuantityUnit": ""}, "no totalQuantityUnit"),
         ({"endDate": "2026-12-31"}, "ends before it starts"),
-        ({"currency": ""}, "no currency"),
         ({"endDate": "2027-02-28", "settlementPeriods": {"loadType": "Peak"}}, "several months are not split yet"),
     ],
 )
@@ -121,7 +116,7 @@ def test_a_cancelled_deal_is_gone(order, option):
 
 
 def test_a_deal_whose_latest_version_cannot_be_read_is_left_out():
-    deals, left_out, _ = read_deals(_lines({}, {"version": 2, "action": "amend", "fixedPrice": None}))
+    deals, left_out, _ = read_deals(_lines({}, {"version": 2, "action": "amend", "totalQuantity": None}))
     assert not deals
     assert [(each.reference, each.version) for each in left_out] == [("D1", 2)]
 

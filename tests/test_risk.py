@@ -11,7 +11,9 @@ RISK: dict[str, Any] = {
     "version": 1,
     "currency": "USD",
     "unit": "MMBTU",
-    "figures": [{"underlying": "GAS", "month": "2027-01", "delta": 1000, "gamma": 0, "vega": 5.5, "theta": -2}],
+    "figures": [
+        {"underlying": "GAS", "month": "2027-01", "delta": 1000, "gamma": 0, "vega": 5.5, "theta": -2, "profit": 7}
+    ],
 }
 
 
@@ -24,7 +26,7 @@ def _held(*changes):
 def test_a_risk_is_held_as_sent():
     risk = _held({}).latest()["D1"]
     assert (risk.version, risk.unit, risk.currency, risk.problem) == (1, "MMBTU", "USD", "")
-    assert risk.figures[0].values == {"delta": 1000, "gamma": 0, "vega": 5.5, "theta": -2}
+    assert risk.figures[0].values == {"delta": 1000, "gamma": 0, "vega": 5.5, "theta": -2, "profit": 7}
 
 
 LATER = {"asOf": "2026-12-31T16:00:00+00:00"}
