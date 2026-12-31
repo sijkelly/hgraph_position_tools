@@ -89,7 +89,6 @@ def test_peak_power_is_an_underlying_of_its_own():
 @pytest.mark.parametrize(
     "changes,reason",
     [
-        ({"optionType": "Call"}, "Options are not counted yet"),
         ({"buySell": "Hold"}, "neither a Buy nor a Sell"),
         ({"action": "replace"}, "action 'replace' is not known"),
         ({"totalQuantity": None}, "totalQuantity is not a number"),
@@ -109,7 +108,7 @@ def test_what_cannot_be_counted_says_why(changes, reason):
 @pytest.mark.parametrize("order", [(0, 1), (1, 0), (0, 1, 1, 0)])
 def test_the_latest_version_counts_whatever_the_order_and_repeats_do_not(order):
     versions = _lines({}, {"version": 2, "action": "amend", "totalQuantity": 5000.0})
-    deals, left_out = read_deals([versions[each] for each in order])
+    deals, left_out, _ = read_deals([versions[each] for each in order])
     assert [each.deliveries[0].amount for each in deals] == [5000.0]
     assert not left_out
 
@@ -118,22 +117,22 @@ def test_the_latest_version_counts_whatever_the_order_and_repeats_do_not(order):
 @pytest.mark.parametrize("option", [{}, {"optionType": "Call"}])
 def test_a_cancelled_deal_is_gone(order, option):
     versions = _lines(option, {**option, "version": 2, "action": "cancel"})
-    assert read_deals([versions[each] for each in order]) == ((), ())
+    assert read_deals([versions[each] for each in order]) == ((), (), frozenset({"D1"}))
 
 
 def test_a_deal_whose_latest_version_cannot_be_read_is_left_out():
-    deals, left_out = read_deals(_lines({}, {"version": 2, "action": "amend", "fixedPrice": None}))
+    deals, left_out, _ = read_deals(_lines({}, {"version": 2, "action": "amend", "fixedPrice": None}))
     assert not deals
     assert [(each.reference, each.version) for each in left_out] == [("D1", 2)]
 
 
 def test_a_bad_line_does_not_stop_the_rest():
-    deals, left_out = read_deals(["{", "[]", "", *_lines({})])
+    deals, left_out, _ = read_deals(["{", "[]", "", *_lines({})])
     assert [each.reference for each in deals] == ["D1"]
     assert [each.reference for each in left_out] == ["Line 1", "Line 2"]
 
 
 def test_the_messages_the_order_management_system_sends_can_be_read():
-    deals, left_out = read_deals(EXAMPLES.read_text().splitlines())
-    assert len(deals) == 8  # one of the ten is cancelled, and one is an option
-    assert [each.reference for each in left_out] == ["ORD-6-F1"]
+    deals, left_out, _ = read_deals(EXAMPLES.read_text().splitlines())
+    assert (len(deals), left_out) == (9, ())  # one of the ten is cancelled
+    assert [each.reference for each in deals if not each.in_position] == ["ORD-6-F1"]

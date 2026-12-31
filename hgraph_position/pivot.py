@@ -1,21 +1,35 @@
 """
-Adds positions up in whatever way a trader arranges them, like a pivot table (pure).
+Adds positions and risk up in whatever way a trader arranges them, like a pivot table (pure).
 
-Only amounts of one underlying in one unit are added together.  Anything else shows as mixed, never as a sum.
+Only amounts of one underlying in one unit, or money in one currency, are added together.  Anything else shows as
+mixed, never as a sum.  Risk is what the ETRM sent: a deal it has sent none for is named, never taken as no risk.
 """
 
 from dataclasses import dataclass
 from datetime import date
+from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from hgraph_position.deals import Deal
 from hgraph_position.months import months_from
 from hgraph_position.prices import Price
+from hgraph_position.risk import Risk
 
-__all__ = ("ACROSS", "GROUPS", "Layout", "pivot", "read_layout")
+__all__ = ("ACROSS", "FIGURES", "GROUPS", "Layout", "pivot", "read_layout", "why_no_risk")
 
 NOT_GIVEN = "Not given"
 _LATER = "Later"
+_POSITION = "Position"
+
+# What can be shown, and what it means.  All but the position are as the ETRM sends them
+FIGURES: Mapping[str, str] = {
+    _POSITION: "What is bought, less what is sold. Options are only in the risk figures.",
+    "Delta": "How much the book moves with the price, as an amount of the underlying.",
+    "Gamma": "How much delta changes when the price goes up by 1.",
+    "Vega": "What the book makes if volatility goes up by one point.",
+    "Theta": "What the book makes as one day passes.",
+}
+_MONEY = ("Vega", "Theta")
 
 # What a trader can group by
 GROUPS: Mapping[str, Callable[[Deal], str]] = {
@@ -35,25 +49,31 @@ class Layout:
     """
     :param rows: What goes down the side, outermost first: names in :data:`GROUPS`.
     :param across: What goes across: a name in :data:`ACROSS`.
+    :param show: The figure: a name in :data:`FIGURES`.
     """
 
     rows: tuple[str, ...] = ("Underlying",)
     across: str = "Month"
+    show: str = "Position"
 
 
 @dataclass(frozen=True)
 class _Part:
-    """What one deal delivers in one month."""
+    """What one deal adds in one month.
+
+    :param underlying: Empty for money.
+    :param amount: ``None`` if the ETRM has not sent it.  Then there is no column either.
+    """
 
     path: tuple[str, ...]
     column: str
     underlying: str
     unit: str
-    amount: float
+    amount: float | None
 
 
 def read_layout(asked: Mapping[str, str]) -> Layout:
-    """:param asked: ``rows``, separated by commas, and ``across``.
+    """:param asked: ``rows``, separated by commas, ``across`` and ``show``.
 
     :raises ValueError: If it cannot be shown.
     """
@@ -65,7 +85,10 @@ def read_layout(asked: Mapping[str, str]) -> Layout:
         raise ValueError("The rows are grouped by the same thing twice")
     if across not in ACROSS:
         raise ValueError(f"'{across}' cannot go across")
-    return Layout(rows=rows, across=across)
+    show = asked.get("show", Layout.show)
+    if show not in FIGURES:
+        raise ValueError(f"There is no figure called '{show}'")
+    return Layout(rows=rows, across=across, show=show)
 
 
 def _quarter(month: str) -> str:
@@ -82,27 +105,29 @@ def _column(across: str, deal: Deal, month: str, last_month: str) -> str:
 
 def _columns(across: str, parts: Sequence[_Part], months: Sequence[str]) -> list[str]:
     if across not in ("Month", "Quarter"):
-        return sorted({part.column for part in parts})
+        return sorted({part.column for part in parts if part.amount is not None})
     every = list(months) if across == "Month" else sorted({_quarter(month) for month in months})
-    return every + [_LATER] * any(part.column == _LATER for part in parts)
+    return every + [_LATER] * any(part.column == _LATER and part.amount is not None for part in parts)
+
+
+def _no_sum(label: str, why: str) -> dict[str, Any]:
+    return {"amount": None, "underlying": "", "unit": "", "label": label, "why": why}
 
 
 def _sum(parts: Sequence[_Part], prices: Mapping[str, Price]) -> dict[str, Any] | None:
     if not parts:
         return None
-    kinds = {(part.underlying, part.unit) for part in parts}
+    known = [part for part in parts if part.amount is not None]
+    if not known:
+        return _no_sum("Waiting", "The ETRM has not sent this figure. The reason is under the grid")
+    kinds = {(part.underlying, part.unit) for part in known}
     if len(kinds) > 1:
-        return {
-            "amount": None,
-            "underlying": "",
-            "unit": "",
-            "why": "Different underlyings or units are not added together",
-        }
+        return _no_sum("Mixed", "Different underlyings or units are not added together")
     ((underlying, unit),) = kinds
     price = prices.get(underlying)
     lot = price.lot if price is not None and price.unit == unit else None
-    amount = sum(part.amount for part in parts) / (lot or 1)
-    return {"amount": amount, "underlying": underlying, "unit": "lots" if lot else unit, "why": ""}
+    amount = sum(part.amount or 0.0 for part in known) / (lot or 1)
+    return {"amount": amount, "underlying": underlying, "unit": "lots" if lot else unit, "label": "", "why": ""}
 
 
 def _lines(
@@ -115,39 +140,74 @@ def _lines(
     for name, found in sorted(inside.items()):
         by_column: dict[str, list[_Part]] = {}
         for part in found:
-            by_column.setdefault(part.column, []).append(part)
+            if part.amount is not None:
+                by_column.setdefault(part.column, []).append(part)
         yield {
             "path": found[0].path[: depth + 1],
             "total": _sum(found, prices),
+            "waiting": sum(part.amount is None for part in found),
             "cells": [_sum(by_column.get(column, ()), prices) for column in columns],
         }
         if depth + 1 < len(found[0].path):
             yield from _lines(found, columns, prices, depth + 1)
 
 
-def pivot(deals: Iterable[Deal], prices: Mapping[str, Price], layout: Layout, day: date) -> dict[str, Any]:
-    """Return the grid as plain values, ready to be sent as JSON.  Months that are over are left out."""
+def why_no_risk(deal: Deal, risk: Risk | None, show: str) -> str:
+    """Say why a figure of a deal is missing, or return nothing if it is there."""
+    if risk is None:
+        return "Waiting for the ETRM to send its risk"
+    if risk.version != deal.version:
+        return f"Its risk is for version {risk.version}, but the deal is at version {deal.version}"
+    if risk.problem:
+        return f"Its risk cannot be read. {risk.problem}"
+    if any(show.lower() not in each.values for each in risk.figures):
+        return f"The ETRM sent no {show.lower()} for it"
+    return ""
+
+
+def _amounts(deal: Deal, risk: Risk | None, show: str) -> Iterable[tuple[str, str, str, float | None]]:
+    """Return the underlying, month, unit and amount of each part of a deal's figure."""
+    if show == _POSITION:
+        return [(deal.underlying, each.month, deal.unit, each.amount) for each in deal.deliveries if deal.in_position]
+    if risk is None or why_no_risk(deal, risk, show):
+        # Once for the whole deal, until its last month is over
+        return [(deal.underlying, max(each.month for each in deal.deliveries), "", None)]
+    unit = risk.currency if show in _MONEY else risk.unit
+    return [(each.underlying, each.month, unit, each.values[show.lower()]) for each in risk.figures]
+
+
+def pivot(
+    deals: Iterable[Deal],
+    prices: Mapping[str, Price],
+    layout: Layout,
+    day: date,
+    risks: Mapping[str, Risk] = MappingProxyType({}),
+) -> dict[str, Any]:
+    """Return the grid as plain values, ready to be sent as JSON.  Months that are over are left out.
+
+    :param risks: By the deal's reference.
+    """
     months = months_from(day)
     if layout.across == "Quarter":  # the last quarter is shown whole
         months = months_from(day, len(months) + -int(months[-1][5:]) % 3)
-    parts = [
-        _Part(
-            tuple(GROUPS[row](deal) or NOT_GIVEN for row in layout.rows),
-            _column(layout.across, deal, each.month, months[-1]),
-            deal.underlying,
-            deal.unit,
-            each.amount,
-        )
-        for deal in deals
-        for each in deal.deliveries
-        if each.month >= months[0]
-    ]
+    parts = []
+    for deal in deals:
+        for underlying, month, unit, amount in _amounts(deal, risks.get(deal.reference), layout.show):
+            if month < months[0]:
+                continue
+            names = (underlying if row == "Underlying" else GROUPS[row](deal) for row in layout.rows)
+            path = tuple(name or NOT_GIVEN for name in names)
+            column = _column(layout.across, deal, month, months[-1])
+            parts.append(_Part(path, column, "" if layout.show in _MONEY else underlying, unit, amount))
     columns = _columns(layout.across, parts, months)
     return {
         "rows": layout.rows,
         "across": layout.across,
+        "show": layout.show,
+        "means": FIGURES[layout.show],
         "groups": list(GROUPS),
         "acrosses": ACROSS,
+        "figures": list(FIGURES),
         "columns": columns,
         "lines": list(_lines(parts, columns, prices, 0)),
     }

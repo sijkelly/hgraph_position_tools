@@ -38,3 +38,13 @@ def test_a_missing_file_is_said_plainly(capsys, tmp_path):
 def test_wrong_prices_are_refused(data):
     with pytest.raises(ValueError):
         read_prices(data)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [["--risk", "r"], ["--risk-topic", "r", "--serve", "0"], ["--risk", "r", "--risk-topic", "r", "--serve", "0"]],
+)
+def test_risk_options_that_do_not_go_together_are_refused(extra, capsys):
+    with pytest.raises(SystemExit):
+        main(["--deals", "d", "--prices", "p", *extra])
+    assert "--risk" in capsys.readouterr().err

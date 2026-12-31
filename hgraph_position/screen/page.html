@@ -12,9 +12,10 @@
     <main>
       <p id="problem" role="alert" hidden></p>
       <p id="warning" role="status" hidden></p>
-      <h1>Position</h1>
+      <h1>Position and risk</h1>
       <nav id="pages" class="choices" aria-label="Pages"></nav>
       <section class="arrange" aria-label="Arrange this page">
+        <div><h2>Show</h2><div id="show" class="choices"></div></div>
         <div><h2>Rows, outermost first</h2><div id="rows" class="choices"></div></div>
         <div><h2>Across</h2><div id="across" class="choices"></div></div>
         <div>
@@ -27,6 +28,7 @@
       </section>
       <div id="figures" hidden>
         <div class="scroll"><table id="position" aria-label="Position"></table></div>
+        <p id="means" class="note"></p>
         <h1>Profit and loss</h1>
         <div class="scroll"><table id="profit" aria-label="Profit and loss"></table></div>
         <p class="note">

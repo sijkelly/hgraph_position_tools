@@ -49,16 +49,20 @@ function columnName(column) {
   return data.across === "Month" ? monthName(column) : `${column.slice(5)} ${column.slice(2, 4)}`;
 }
 
+const unitOf = ({ underlying, unit }) => (underlying ? `${underlying}, ${unit}` : unit);
+
 function cell(sum, line) {
+  // Nothing is known of this line, so none of it is 0
+  if (sum === null && line.total.label === "Waiting") return make("td", { text: "–", className: "none" });
   if (sum === null) return make("td", { text: "0", className: "none" });
   if (sum.amount === null) {
-    const td = make("td", { text: "Mixed", className: "why" });
+    const td = make("td", { text: sum.label, className: "why" });
     td.title = sum.why;
     return td;
   }
   const td = make("td", {}, make("span", signed(sum.amount, sum.unit === "lots" ? 1 : 0)));
   // Beside a mixed total, each figure has to say what it is of
-  if (line.total.amount === null) td.append(make("small", { text: `${sum.underlying}, ${sum.unit}` }));
+  if (line.total.amount === null) td.append(make("small", { text: unitOf(sum) }));
   return td;
 }
 
@@ -102,8 +106,11 @@ function rowsUnder(parent) {
     } else title.append(name);
     if (at > 0) title.append(button("↑", `up ${key}`, () => move(name, names[at - 1]), { label: `Move ${name} up` }));
     if (total.amount !== null) {
-      const unit = data.rows.slice(0, depth + 1).includes("Underlying") ? total.unit : `${total.underlying}, ${total.unit}`;
+      const unit = data.rows.slice(0, depth + 1).includes("Underlying") ? total.unit : unitOf(total);
       title.append(make("small", { text: unit }));
+    }
+    if (line.waiting && total.label !== "Waiting") {
+      title.append(make("small", { text: `without ${line.waiting} waiting for risk`, className: "why" }));
     }
     const head = make("th", { scope: "row" }, title);
     draggable(head, `row ${place}`, name, move);
@@ -121,10 +128,12 @@ function drawGrid() {
   replace(find("position"), make("thead", {}, head), make("tbody", {}, ...rows));
 }
 
-export function showPosition(position) {
+export function showPosition(position, riskAsOf) {
   const first = data === null;
   data = position;
   if (first) drawControls();
+  const age = riskAsOf && ` The oldest figure is from ${new Date(riskAsOf).toLocaleString("en-GB")}.`;
+  find("means").textContent = position.means + age;
   drawGrid();
 }
 
@@ -139,7 +148,7 @@ function arrange(change) {
 }
 
 function drawControls() {
-  const { rows, across } = page();
+  const { rows, across, show } = page();
   const go = (action) => () => {
     action();
     find("page-name").value = page().name;
@@ -173,9 +182,16 @@ function drawControls() {
     button(name, `across ${name}`, () => arrange({ across: name }), { pressed: name === across }),
   );
   replace(find("across"), ...choices);
+  const figures = (data?.figures ?? []).map((name) =>
+    button(name, `show ${name}`, () => arrange({ show: name }), { pressed: name === show }),
+  );
+  replace(find("show"), ...figures);
 }
 
-export const asked = () => new URLSearchParams({ rows: page().rows.join(","), across: page().across }).toString();
+export function asked() {
+  const { rows, across, show } = page();
+  return new URLSearchParams({ rows: rows.join(","), across, show }).toString();
+}
 
 // Calls back whenever the position has to be asked for again
 export function startPages(callback) {

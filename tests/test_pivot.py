@@ -1,11 +1,12 @@
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
 from hgraph_position.deals import Deal, Delivery
 from hgraph_position.months import months_from
-from hgraph_position.pivot import Layout, pivot, read_layout
+from hgraph_position.pivot import Layout, pivot, read_layout, why_no_risk
 from hgraph_position.prices import Price
+from hgraph_position.risk import Risk, RiskFigure
 
 DAY = date(2026, 12, 31)
 LOTS = {"GAS": Price(unit="MMBTU", currency="USD", price=3.5, lot=10_000.0)}
@@ -91,13 +92,78 @@ def test_a_group_can_go_across():
     assert (shown["columns"], _amounts(shown["lines"][0])) == (["Future", "Swap"], [-2.0, 1.0])
 
 
-@pytest.mark.parametrize("layout", [Layout(), Layout(rows=("Trader", "Underlying"), across="Quarter")])
+@pytest.mark.parametrize("layout", [Layout(), Layout(rows=("Trader", "Underlying"), across="Quarter", show="Vega")])
 def test_a_layout_is_read_back(layout):
-    assert read_layout({"rows": ",".join(layout.rows), "across": layout.across}) == layout
+    assert read_layout({"rows": ",".join(layout.rows), "across": layout.across, "show": layout.show}) == layout
     assert read_layout({}) == Layout()
 
 
-@pytest.mark.parametrize("asked", [{"rows": "Weather"}, {"rows": ""}, {"rows": "Deal,Deal"}, {"across": "Deal"}])
+@pytest.mark.parametrize(
+    "asked", [{"rows": "Weather"}, {"rows": ""}, {"rows": "Deal,Deal"}, {"across": "Deal"}, {"show": "Rho"}]
+)
 def test_a_layout_that_cannot_be_shown_is_refused(asked):
     with pytest.raises(ValueError):
         read_layout(asked)
+
+
+def _risk(*figures, version=1, currency="USD"):
+    return Risk(
+        reference="",
+        version=version,
+        as_of=datetime(2026, 12, 31, tzinfo=timezone.utc),
+        unit="MMBTU",
+        currency=currency,
+        figures=tuple(RiskFigure(underlying=name, month=month, values=values) for name, month, values in figures),
+    )
+
+
+def test_risk_is_added_up_as_the_etrm_sent_it():
+    deals = [
+        _deal(("2027-01", 1), reference="D1", underlying="GAS OPTION", in_position=False),
+        _deal(("2027-01", 1), reference="D2"),
+    ]
+    risks = {
+        "D1": _risk(("GAS", "2027-01", {"delta": 5_000.0}), ("GAS", "2026-11", {"delta": 90_000.0})),
+        "D2": _risk(("GAS", "2027-01", {"delta": 20_000.0})),
+    }
+    (line,) = pivot(deals, LOTS, Layout(show="Delta"), DAY, risks)["lines"]
+    assert (line["path"], line["total"]["amount"], line["total"]["unit"], line["waiting"]) == (("GAS",), 2.5, "lots", 0)
+
+
+@pytest.mark.parametrize("currency,amount,label", [("USD", 7.0, ""), ("EUR", None, "Mixed")])
+def test_money_is_added_up_over_underlyings_but_not_currencies(currency, amount, label):
+    deals = [_deal(("2027-01", 1), reference=name, trader="A") for name in ("D1", "D2")]
+    risks = {
+        "D1": _risk(("GAS", "2027-01", {"vega": 3.0})),
+        "D2": _risk(("OIL", "2027-01", {"vega": 4.0}), currency=currency),
+    }
+    (line,) = pivot(deals, LOTS, Layout(rows=("Trader",), show="Vega"), DAY, risks)["lines"]
+    assert (line["total"]["amount"], line["total"]["label"]) == (amount, label)
+
+
+def test_a_deal_without_risk_is_waiting_and_not_nothing():
+    deals = [_deal(("2027-01", 1), reference=name) for name in ("D1", "D2")]
+    risks = {"D1": _risk(("GAS", "2027-01", {"delta": 10_000.0}))}
+    both, first, second = pivot(deals, LOTS, Layout(rows=("Underlying", "Deal"), show="Delta"), DAY, risks)["lines"]
+    assert (both["total"]["amount"], both["waiting"]) == (1.0, 1)
+    assert (first["waiting"], second["waiting"], second["total"]["label"]) == (0, 1, "Waiting")
+    over = _deal(("2026-11", 1))
+    assert pivot([over], LOTS, Layout(show="Delta"), DAY)["lines"] == []
+
+
+@pytest.mark.parametrize(
+    "risk,why",
+    [
+        (None, "Waiting for the ETRM"),
+        (_risk(version=2), "is for version 2, but the deal is at version 1"),
+        (_risk(("GAS", "2027-01", {"vega": 1.0})), "sent no delta"),
+        (_risk(("GAS", "2027-01", {"delta": 1.0})), ""),
+    ],
+)
+def test_why_a_figure_is_missing_is_said(risk, why):
+    assert why in why_no_risk(_deal(("2027-01", 1)), risk, "Delta")
+    assert bool(why) == bool(why_no_risk(_deal(("2027-01", 1)), risk, "Delta"))
+
+
+def test_an_option_is_not_a_position():
+    assert pivot([_deal(("2027-01", 1), in_position=False)], LOTS, Layout(), DAY)["lines"] == []

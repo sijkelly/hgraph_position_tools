@@ -63,7 +63,7 @@ def book(deals: Iterable[Deal], prices: Mapping[str, Price], this_month: str) ->
     """:param this_month: As ``2027-01``."""
     agreed: dict[tuple[str, str, str], dict[str, list[tuple[float, float | None]]]] = {}
     for deal in deals:
-        for each in deal.deliveries:
+        for each in deal.deliveries if deal.in_position else ():
             if each.month >= this_month:
                 months = agreed.setdefault((deal.underlying, deal.unit, deal.currency), {})
                 months.setdefault(each.month, []).append((each.amount, each.price))

@@ -13,13 +13,15 @@ deals file up to date from Kafka.
 
 ```bash
 uv sync --python 3.12 --extra dev
-uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/prices.json --serve 8020
+uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/prices.json \
+  --risk examples/risk.jsonl --serve 8020
 ```
 
 - **Deals** are the messages the order management system sends to a customer's ETRM, one a line. `docs/etrm.md` in
   `hgraph_platform_tools` describes them. Nothing here depends on which ETRM that is, and an export of a customer's
   whole book in the same form works too. `examples/deals.jsonl` was made by the order management system from made-up
   trades.
+- **Risk** is what the ETRM worked out for each deal. See below.
 - Without `--serve` it prints the figures instead.
 - **It answers only the computer it runs on**, because it has no sign-in yet.
 - **Prices** say what each underlying is worth, for all months or for one. A price must be in the deal's unit and
@@ -36,6 +38,30 @@ uv run --no-sync hgraph-position --deals examples/deals.jsonl --prices examples/
 - Only one underlying in one unit is ever added up. Anything else shows as "Mixed": open the row to see its parts.
 - A deal without a trader, for example, is under "Not given". Which of `extraFields` holds the book is the customer's
   choice, so name it: `--book-field "OMS Book"` for the examples.
+
+## Risk from the ETRM
+
+A page can show delta, gamma, vega or theta instead of the position. **The ETRM works them out and this tool only adds
+them up.** It needs one JSON message for each deal, futures and swaps too, after each revaluation:
+
+```json
+{
+  "asOf": "2026-12-31T15:30:00Z", "reference": "ORD-6-F1", "version": 1, "currency": "USD", "unit": "MMBTU",
+  "figures": [
+    {"underlying": "NG_NYMEX", "month": "2027-02", "delta": 22000, "gamma": 52000, "vega": 2900, "theta": -410}
+  ]
+}
+```
+
+- `reference` and `version` are the deal's, and `asOf` is when it was revalued, with a time zone.
+- `delta` is in `unit`, and `gamma` is how much delta changes when the price goes up by 1. `vega` is `currency` for one
+  volatility point, and `theta` is `currency` for one day. All are for the whole deal, with our side's sign.
+- `underlying` is what the risk is hedged with, so that swaps, futures and options on one thing add up.
+- A new message replaces the last. Risk for another version of a deal is not used, and a deal with none shows as
+  "Waiting", never as nothing. An option is only in these figures, not in the position or the profit.
+- They come from a file with `--risk`, or live with `--risk-topic NAME` beside `--kafka`. Nothing keeps a copy of the
+  topic, so it must hold the latest message of every deal: use the reference as the key and let Kafka compact it.
+- `examples/risk.jsonl` is made up.
 
 ## Receiving deals live
 
@@ -60,8 +86,8 @@ been processed yet, and the ETRM may refuse them.
 
 ## Not covered yet
 
-- Risk figures such as delta, gamma and vega. The ETRM will send them for each deal, and this tool will only add them up
-- Options: named as left out
+- Other risk figures, such as rho, and limits on any of them
+- Options in the position and the profit: named as left out
 - Peak and off-peak power over more than one month: named as left out
 - Profit on deals priced against an index: in the position, without a profit
 - Today's change on its own, discounting, fees, and profit by trader or portfolio
@@ -70,5 +96,5 @@ been processed yet, and the ETRM may refuse them.
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `book.py` works out the figures, `pivot.py` adds the position up as it is arranged, `grid.py` lays everything out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `prices.py` reads prices, `risk.py` reads the ETRM's risk, `fields.py` helps them, `book.py` works out the figures, `pivot.py` adds the position up as it is arranged, `grid.py` lays everything out, `server.py` and `screen/` show them, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |

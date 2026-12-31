@@ -19,12 +19,15 @@ from hgraph_position.grid import grids
 from hgraph_position.journal import Journal
 from hgraph_position.pivot import read_layout
 from hgraph_position.prices import Price, read_prices
+from hgraph_position.risk import Risk, Risks
 from hgraph_position.server import make_server
 
-__all__ = ("figures", "main")
+__all__ = ("figures", "main", "read_risks")
 
 
-def _read(deals: Path, prices: Path, book_field: str) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], dict[str, Price]]:
+def _read(
+    deals: Path, prices: Path, book_field: str
+) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str], dict[str, Price]]:
     found = deals.stat()
     return *_read_deals(deals, found.st_mtime_ns, found.st_size, book_field), read_prices(
         json.loads(prices.read_text("utf-8"))
@@ -34,10 +37,23 @@ def _read(deals: Path, prices: Path, book_field: str) -> tuple[tuple[Deal, ...],
 @lru_cache(maxsize=1)
 def _read_deals(
     path: Path, _changed_at: int, _size: int, book_field: str
-) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...]]:
+) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
     """Read the file only when it has changed, since it grows with every deal."""
     # Not splitlines, which also splits at characters that a name may hold
     return read_deals(path.read_text("utf-8", errors="replace").split("\n"), book_field)
+
+
+@lru_cache(maxsize=1)
+def _read_risks(path: Path, _changed_at: int, _size: int) -> Risks:
+    risks = Risks()
+    risks.add(path.read_text("utf-8", errors="replace").split("\n"))
+    return risks
+
+
+def read_risks(path: Path) -> Risks:
+    """Read a file of risk messages, one a line, if it has changed."""
+    found = path.stat()
+    return _read_risks(path, found.st_mtime_ns, found.st_size)
 
 
 def figures(
@@ -46,28 +62,39 @@ def figures(
     day: date | None = None,
     asked: Mapping[str, str] = MappingProxyType({}),
     book_field: str = "",
+    risks: Mapping[str, Risk] = MappingProxyType({}),
 ) -> dict[str, Any]:
     """Read both files again and return what the screen shows.
 
     :param day: Today if it is not given.
     :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.
+    :param risks: The latest risk of each deal, by its reference.
     """
     layout = read_layout(asked)
-    deals, left_out, prices = _read(deals_file, prices_file, book_field)
-    return grids(deals, left_out, prices, day or date.today(), layout)
+    deals, left_out, cancelled, prices = _read(deals_file, prices_file, book_field)
+    return grids(deals, left_out, prices, day or date.today(), layout, risks, cancelled)
 
 
 def _serve(options: argparse.Namespace) -> int:
-    feed = None
+    feeds = []
+    received = Risks()
     if options.kafka:
         options.deals.touch()
-        feed = Feed(lambda: kafka_topic(options.kafka, options.topic), Journal(options.deals).add)
+        feeds.append(Feed(lambda: kafka_topic(options.kafka, options.topic), Journal(options.deals).add))
+    if options.risk_topic:
+        # Not kept in a file: a restart reads the topic again, and old revaluations are of no use
+        feeds.append(Feed(lambda: kafka_topic(options.kafka, options.risk_topic), received.add, what="risk figures"))
+    for feed in feeds:
         feed.start()
 
     def shown(asked: Mapping[str, str]) -> dict[str, Any]:
-        warning = feed.warning if feed else ""  # before the deals are read, so that it is never too hopeful
-        found = figures(options.deals, options.prices, options.as_of, asked, options.book_field)
-        return {**found, "warning": warning}
+        # Before anything is read, so that they are never too hopeful
+        warnings = [feed.warning for feed in feeds if feed.warning]
+        risks = read_risks(options.risk) if options.risk else received
+        found = figures(options.deals, options.prices, options.as_of, asked, options.book_field, risks.latest())
+        if risks.unread:
+            warnings.append(f"{risks.unread} risk messages could not be read")
+        return {**found, "warning": ". ".join(warnings)}
 
     with make_server(options.serve, shown) as server:
         print(f"Open http://localhost:{server.server_port} (Ctrl+C to stop)", flush=True)
@@ -76,7 +103,7 @@ def _serve(options: argparse.Namespace) -> int:
         except KeyboardInterrupt:
             pass
         finally:
-            if feed:
+            for feed in feeds:
                 feed.stop()
     return 0
 
@@ -90,13 +117,20 @@ def main(arguments: Sequence[str] | None = None) -> int:
     parser.add_argument("--book-field", default="", help="Which of a deal's extraFields is its book, to group by it")
     parser.add_argument("--kafka", metavar="HOST:PORT", help="Receive deals from here and add them to the deals file")
     parser.add_argument("--topic", help="The Kafka topic the deals arrive on")
+    risk = parser.add_mutually_exclusive_group()
+    risk.add_argument("--risk", type=Path, help="The ETRM's risk of each deal, one JSON message a line")
+    risk.add_argument("--risk-topic", help="The Kafka topic that risk arrives on instead")
     options = parser.parse_args(arguments)
     if bool(options.kafka) != bool(options.topic) or (options.kafka and options.serve is None):
         parser.error("--kafka, --topic and --serve go together")
+    if options.risk and options.serve is None:
+        parser.error("--risk is only shown with --serve")
+    if options.risk_topic and not options.kafka:
+        parser.error("--risk-topic needs --kafka")
     if options.serve is not None:
         return _serve(options)
     try:
-        deals, left_out, prices = _read(options.deals, options.prices, options.book_field)
+        deals, left_out, _, prices = _read(options.deals, options.prices, options.book_field)
     except (OSError, ValueError) as exc:
         print(f"Could not read the files: {exc}", file=sys.stderr)
         return 1
@@ -113,6 +147,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
         print(f"Total {total:+,.0f} {currency}{note}")
     for each in left_out:
         print(f"Left out: {each.reference}. {each.reason}")
+    for deal in deals:
+        if not deal.in_position:
+            print(f"Left out: {deal.reference}. Options are only in the risk figures")
     return 0
 
 

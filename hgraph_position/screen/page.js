@@ -33,9 +33,9 @@ function draw(table, { months, lines, cell, unit, foot = [] }) {
   table.replaceChildren(make("thead", {}, head), make("tbody", {}, ...rows), make("tfoot", {}, ...foot));
 }
 
-function show({ months, position, profit, totals, left_out, warning = "" }) {
+function show({ months, position, profit, totals, left_out, risk_as_of, warning = "" }) {
   find("warning").textContent = warning;
-  showPosition(position);
+  showPosition(position, risk_as_of);
   const foot = totals.map(({ currency, profit: total, missing }) => {
     const label = make("th", { text: `All in ${currency}`, scope: "row" });
     if (missing) label.append(make("small", { text: `without ${missing} not valued` }));
