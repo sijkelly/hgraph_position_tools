@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect, sync_playwright
 
-from hgraph_position.cli import figures
+from hgraph_position.cli import figures, read_risks
 from hgraph_position.server import make_server
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
@@ -18,7 +18,7 @@ EXAMPLES = Path(__file__).parents[1] / "examples"
 
 @pytest.fixture
 def book_files(tmp_path):
-    for name in ("deals.jsonl", "prices.json"):
+    for name in ("deals.jsonl", "prices.json", "risk.jsonl"):
         shutil.copy(EXAMPLES / name, tmp_path / name)
     return tmp_path
 
@@ -27,7 +27,8 @@ def book_files(tmp_path):
 def port(book_files):
     def shown(asked):
         warning = book_files / "warning"
-        found = figures(book_files / "deals.jsonl", book_files / "prices.json", date(2026, 12, 31), asked, "OMS Book")
+        deals, prices, risk = (book_files / name for name in ("deals.jsonl", "prices.json", "risk.jsonl"))
+        found = figures(deals, prices, date(2026, 12, 31), asked, "OMS Book", read_risks(risk).latest())
         return {**found, "warning": warning.read_text() if warning.exists() else ""}
 
     server = make_server(0, shown)
@@ -101,7 +102,7 @@ def test_each_page_has_its_own_layout(page):
     page.get_by_role("button", name="+ New page").click()
     page.get_by_role("button", name="Type", exact=True).click()
     expect(page.get_by_role("columnheader", name="Swap")).to_be_visible()
-    page.get_by_role("button", name="Position", exact=True).click()
+    page.get_by_role("button", name="Page 1").click()
     expect(page.get_by_role("columnheader", name="Swap")).to_be_hidden()
     page.get_by_role("button", name="Page 2").click()
     page.get_by_role("button", name="Remove page").click()
@@ -136,6 +137,21 @@ def test_different_underlyings_are_not_added_up(page):
     page.get_by_role("button", name="+ Trader").click()
     page.get_by_role("button", name="Take Underlying away").click()
     expect(page.get_by_role("table", name="Position", exact=True).get_by_text("Mixed").first).to_be_visible()
+
+
+def test_the_risk_the_etrm_sent_is_added_up(page):
+    page.get_by_role("button", name="Delta", exact=True).click()
+    gas = _cells(page, "Position", "NG_NYMEX")
+    expect(gas.nth(3)).to_have_text("+8.7")  # February: 1.5 of swaps, 5 of futures and 2.2 of the option
+    expect(_cells(page, "Position", "WTI_NYMEX").nth(0)).to_have_text("Waiting")
+    expect(page.get_by_role("region", name="Not in these figures")).to_contain_text("ORD-10-F1: Waiting for the ETRM")
+    expect(page.get_by_text("The oldest figure is from")).to_be_visible()
+    page.get_by_role("button", name="Vega", exact=True).click()
+    expect(gas.nth(0)).to_have_text("+2,900")
+    page.get_by_role("button", name="+ New page").click()
+    page.get_by_role("button", name="+ Book").click()
+    page.get_by_role("button", name="Take Underlying away").click()
+    expect(page.get_by_text("without 1 waiting for risk")).to_be_visible()
 
 
 def test_a_page_that_cannot_be_shown_can_be_left(page):

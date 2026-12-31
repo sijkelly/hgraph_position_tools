@@ -1,6 +1,6 @@
 // The pages a trader has made: how each arranges the position. Kept in this browser until there is a sign-in.
 const KEPT = "pages";
-const fresh = () => ({ name: "Position", rows: ["Underlying"], across: "Month", order: {}, shut: [] });
+const fresh = () => ({ name: "Page 1", rows: ["Underlying"], across: "Month", show: "Position", order: {}, shut: [] });
 
 const texts = (list) => Array.isArray(list) && list.every((each) => typeof each === "string");
 const usable = (page) =>
@@ -8,6 +8,7 @@ const usable = (page) =>
   texts(page.rows) &&
   page.rows.length > 0 &&
   typeof page.across === "string" &&
+  ["string", "undefined"].includes(typeof page.show) &&
   texts(page.shut) &&
   page.order !== null &&
   typeof page.order === "object" &&
@@ -16,7 +17,8 @@ const usable = (page) =>
 function read() {
   try {
     const { pages, at } = JSON.parse(localStorage.getItem(KEPT));
-    const kept = pages.filter(usable);
+    // Pages made before there was a choice of figure show the position
+    const kept = pages.filter(usable).map((page) => ({ show: "Position", ...page }));
     if (kept.length > 0) return { pages: kept, at: kept[at] ? at : 0 };
   } catch {
     // Nothing kept yet, or nothing that can be read

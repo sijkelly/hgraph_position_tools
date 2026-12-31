@@ -1,5 +1,5 @@
 """
-Keeps receiving deals from a Kafka topic, on a background thread.
+Keeps receiving messages from a Kafka topic, on a background thread.
 
 The topic is read from its start every time, and what is already held is skipped.  So nothing is missed after a
 restart, and nothing here can take a message away from whatever else reads the topic.
@@ -32,20 +32,29 @@ class Feed:
     """
     :param connect: Opens the topic at its start.  Called again after a failure.
     :param keep: Takes the messages.  They must be safe once it returns.
+    :param what: What the messages are, in the plural, to say on the screen.
     :param retry_seconds: How long to wait after a failure.
     """
 
-    def __init__(self, connect: Callable[[], Topic], keep: Callable[[list[bytes]], Any], *, retry_seconds: float = 5.0):
+    def __init__(
+        self,
+        connect: Callable[[], Topic],
+        keep: Callable[[list[bytes]], Any],
+        *,
+        what: str = "deals",
+        retry_seconds: float = 5.0,
+    ):
         self._connect = connect
         self._keep = keep
+        self._what = what
         self._retry_seconds = retry_seconds
         self._stopping = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="deals feed", daemon=True)
-        self._warning = "Still reading the deals sent so far, so some may be missing"
+        self._thread = threading.Thread(target=self._run, name=f"{what} feed", daemon=True)
+        self._warning = f"Still reading the {what} sent so far, so some may be missing"
 
     @property
     def warning(self) -> str:
-        """Why deals may be missing, or empty if they are arriving."""
+        """Why messages may be missing, or empty if they are arriving."""
         return self._warning
 
     def start(self) -> None:
@@ -62,8 +71,8 @@ class Feed:
                 topic = self._connect()
                 self._read(topic)
             except Exception as exc:  # whatever is wrong, keep trying and say so on the screen
-                logger.warning("Deals are not arriving: %s", exc)
-                self._warning = f"New deals are not arriving: {exc}"
+                logger.warning("New %s are not arriving: %s", self._what, exc)
+                self._warning = f"New {self._what} are not arriving: {exc}"
                 self._stopping.wait(self._retry_seconds)
             finally:
                 if topic is not None:
