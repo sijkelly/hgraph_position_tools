@@ -1,0 +1,917 @@
+diff --git a/README.md b/README.md
+index e9b962f..9c68092 100644
+--- a/README.md
++++ b/README.md
+@@ -62,6 +62,12 @@ notification pipelines for commodity and financial trade processing.
+   booked or not, but knows nothing of trades entered straight into the ETRM. A quarter or year is split into its
+   months; a total volume is spread evenly over the days. The current month counts in full, and past months are left
+   out. Trades that cannot be counted are listed in `uncounted` with the reason.
++- **Profit and loss** — `GET /api/v1/positions/profit` gives what the desk has made or lost in each product and
++  delivery month, in the product's currency: each trade made here against the price now. That is the price set for the
++  month, or else the product's reference price, and `price_set_at` says how old it is. It counts the same trades and
++  months as the desk position, so a month's profit goes once the month is over. Options, trades priced against an
++  index, and products with no price are not valued, and are listed or left empty. Nothing is discounted, and there are
++  no fees. It needs `execute_trade` or `view_financials`.
+ - **Position against limits** — `GET /api/v1/positions/limits` gives, for each exchange contract with a position limit,
+   the lots held in each month and in all, the most that could be if open orders fill, and the limit. The sums are those
+   of the check on orders. It is the whole firm's position where the ETRM reports it, and `whole_firm` says which.
+@@ -309,6 +315,8 @@ start with a mistake in it. `GET /api/v1/products` shows the list to the screens
+   each and when, and the rules in force. Any role that can read may ask.
+ - **People** — `GET /api/v1/settings/people` lists who has which role. It needs `manage_settings`, which only
+   `Super User` has.
++- **Prices by month** — `POST /api/v1/settings/month-prices` sets a product's price for one delivery month, or takes
++  it away with an empty `value`. It only values the desk's trades: credit keeps to the product's reference price.
+ - **Changing them** — With `manage_settings`, `POST /api/v1/settings/prices`, `/fx-rates` and `/people` set a
+   reference price, an exchange rate or someone's role, from the next order on. Nobody can change their own role,
+   and an AI agent's cannot be changed here. `GET /api/v1/settings/changes` says who changed what, from what and
+diff --git a/hgraph_api/middleware/auth.py b/hgraph_api/middleware/auth.py
+index f59c4b7..50642f6 100644
+--- a/hgraph_api/middleware/auth.py
++++ b/hgraph_api/middleware/auth.py
+@@ -49,6 +49,7 @@ _STATUS = frozenset({"view_data", "view_system_status"})
+ _MANAGE = frozenset({"manage_settings"})
+ _ENTER = frozenset({"place_order"})
+ _EXECUTE = frozenset({"execute_trade"})
++_PROFIT = _EXECUTE | {"view_financials"}
+ _CORRECT = frozenset({"correct_trade"})
+ _RESEND = frozenset({"resend_trade"})
+ _ENTER_OR_EXECUTE = _ENTER | _EXECUTE
+@@ -80,7 +81,7 @@ _WRITE_RULES = tuple(
+         ("POST", r"/api/v1/price-requests/[^/]+/(ask-again|order|withdraw)", _ENTER),
+         ("POST", r"/api/v1/price-requests/[^/]+/(quote|decline)", _EXECUTE),
+         ("POST", r"/api/v1/overrides/[^/]+/request-extension", _ENTER),
+-        ("POST", r"/api/v1/settings/(prices|fx-rates|people)", _MANAGE),
++        ("POST", r"/api/v1/settings/(prices|month-prices|fx-rates|people)", _MANAGE),
+         # The engine always checks these, against the approvals this deployment needs
+         ("POST", r"/api/v1/overrides/[^/]+/(approve|decline)(-extension)?", _NOTHING),
+     )
+@@ -97,6 +98,8 @@ def _required_actions(method: str, path: str) -> frozenset[str] | None:
+             return _STATUS
+         if path.rstrip("/") in ("/api/v1/settings/people", "/api/v1/settings/changes"):
+             return _MANAGE
++        if path.rstrip("/") == "/api/v1/positions/profit":
++            return _PROFIT
+         if _TRADE_PATHS.fullmatch(path):
+             return _VIEW | _RESEND  # support has to see a refused trade to put it right
+         return _NOTHING if path.startswith(_ANY_USER_PREFIXES) else _VIEW
+diff --git a/hgraph_api/routers/positions.py b/hgraph_api/routers/positions.py
+index a6e6513..8919cde 100644
+--- a/hgraph_api/routers/positions.py
++++ b/hgraph_api/routers/positions.py
+@@ -1,6 +1,7 @@
+-"""What the desk is long or short."""
++"""What the desk is long or short, and what it has made or lost."""
+ 
+ import logging
++from dataclasses import asdict
+ from datetime import datetime, timezone
+ from typing import Any
+ 
+@@ -8,16 +9,28 @@ from fastapi import APIRouter, HTTPException, Request
+ 
+ from hgraph_api.schemas.positions import (
+     ContractUseResponse,
++    MonthProfitResponse,
++    NotValuedResponse,
+     OptionPositionResponse,
+     PositionLimitsResponse,
+     PositionResponse,
+     PositionsResponse,
++    ProfitResponse,
+     UncountedTradeResponse,
+ )
+-from hgraph_api.services.order_engine import firm_reports, get_order_engine, products_in_use
++from hgraph_api.services.order_engine import (
++    credit_rules_in_use,
++    firm_reports,
++    get_order_engine,
++    market_rate_store,
++    products_in_use,
++)
++from hgraph_oms.exposure import reference_price
++from hgraph_oms.market_rates import MONTH_PRICE, PRICE, month_price_name
+ from hgraph_oms.model import OrderSnapshot
+ from hgraph_oms.order_book import listed_positions
+ from hgraph_oms.positions import Position, desk_positions
++from hgraph_oms.profit import desk_profit
+ 
+ __all__ = ("router",)
+ 
+@@ -83,3 +96,40 @@ def list_position_limits(request: Request) -> PositionLimitsResponse:
+         missing=missing,
+         contracts=[ContractUseResponse.model_validate(contract) for contract in contracts],
+     )
++
++
++@router.get("/profit", response_model=ProfitResponse)
++def list_profit(request: Request) -> ProfitResponse:
++    """Get what the desk has made or lost in each product and delivery month that is not over yet.
++
++    Each trade made on this platform is compared with the month's own price if one is set, and otherwise with the
++    product's reference price.  A product that is short of a price for a month has no ``profit`` there.
++    Needs ``execute_trade`` or ``view_financials``.
++    """
++    orders = _orders(request)
++    rules = credit_rules_in_use(request.app)
++    set_at: dict[tuple[str, str], datetime] = {}
++    month_prices: dict[tuple[str, str], float] = {}
++    for rate in market_rate_store(request.app).all():
++        set_at[rate.kind, rate.name] = datetime.fromisoformat(rate.updated_at)
++        if rate.kind == MONTH_PRICE:
++            product, _, month = rate.name.rpartition(" ")
++            month_prices[product, month] = rate.value
++    prices = {p.name: price for p in rules.products if (price := reference_price(p.name, rules)) is not None}
++    months, not_valued = desk_profit(
++        orders, rules.products, prices=prices, month_prices=month_prices, now=datetime.now(timezone.utc)
++    )
++    return ProfitResponse(
++        months=[
++            MonthProfitResponse(
++                **asdict(found),
++                price_set_at=set_at.get(
++                    (MONTH_PRICE, month_price_name(found.instrument, found.month))
++                    if found.is_month_price
++                    else (PRICE, found.instrument)
++                ),
++            )
++            for found in months
++        ],
++        not_valued=[NotValuedResponse.model_validate(found) for found in not_valued],
++    )
+diff --git a/hgraph_api/routers/settings.py b/hgraph_api/routers/settings.py
+index f560752..a5ae8ca 100644
+--- a/hgraph_api/routers/settings.py
++++ b/hgraph_api/routers/settings.py
+@@ -9,6 +9,8 @@ from dataclasses import asdict
+ from fastapi import APIRouter, HTTPException, Request
+ 
+ from hgraph_api.schemas.settings import (
++    MonthPriceRequest,
++    MonthPriceResponse,
+     PersonResponse,
+     RateRequest,
+     RateResponse,
+@@ -19,18 +21,18 @@ from hgraph_api.schemas.settings import (
+ )
+ from hgraph_api.services.language_model import ModelUnavailableError, configured_model
+ from hgraph_api.services.order_engine import (
+-    MARKET_RATES_DB,
+     SETTINGS_LOG_DB,
+     credit_rules_in_use,
+     format_number,
++    market_rate_store,
+     order_db_target,
+ )
+ from hgraph_entitlements import STATIC_ROLES, get_db_connection, get_user_role, initialize_db, update_user_role
+ from hgraph_entitlements.checker import get_allowed_actions
+ from hgraph_entitlements.example_code import list_user_roles, remove_user
+ from hgraph_oms.exposure import CreditRules, reference_price
+-from hgraph_oms.market_rates import FX, PRICE, MarketRate, MarketRateStore, currency_pair
+-from hgraph_oms.products import find_product
++from hgraph_oms.market_rates import FX, MONTH_PRICE, PRICE, MarketRate, currency_pair, month_price_name
++from hgraph_oms.products import ProductSpec, find_product, months_in
+ from hgraph_oms.settings_log import SettingChange, SettingsLog
+ 
+ __all__ = ("router",)
+@@ -38,10 +40,6 @@ __all__ = ("router",)
+ router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
+ 
+ 
+-def _rate_store(request: Request) -> MarketRateStore:
+-    return MarketRateStore(order_db_target(request.app, request.app.state.db_dir, MARKET_RATES_DB))
+-
+-
+ def _settings_log(request: Request) -> SettingsLog:
+     return SettingsLog(order_db_target(request.app, request.app.state.db_dir, SETTINGS_LOG_DB))
+ 
+@@ -71,6 +69,31 @@ def _prices_by_product(stored: list[MarketRate], rules: CreditRules) -> dict[str
+     return found
+ 
+ 
++def _price_unit(product: ProductSpec) -> str:
++    return f"{product.currency} per {product.price_unit}"
++
++
++def _month_prices(stored: list[MarketRate], rules: CreditRules) -> list[MonthPriceResponse]:
++    """Return the prices for a delivery month, by product and month, leaving out products no longer in the list."""
++    by_product: dict[str, list[tuple[str, MarketRate]]] = {}
++    for rate in stored:
++        if rate.kind == MONTH_PRICE:
++            name, _, month = rate.name.rpartition(" ")
++            by_product.setdefault(name, []).append((month, rate))
++    return [
++        MonthPriceResponse(
++            name=product.name,
++            month=month,
++            value=rate.value,
++            unit=_price_unit(product),
++            set_by=rate.set_by,
++            updated_at=rate.updated_at,
++        )
++        for product in rules.products
++        for month, rate in by_product.get(product.name, ())
++    ]
++
++
+ def _ai_is_set_up() -> bool:
+     try:
+         configured_model()
+@@ -83,7 +106,7 @@ def _ai_is_set_up() -> bool:
+ def get_settings(request: Request) -> SettingsResponse:
+     """Return the prices and rates orders are valued with, and the rules in force."""
+     state = request.app.state
+-    store = _rate_store(request)
++    store = market_rate_store(request.app)
+     rules = credit_rules_in_use(request.app)
+     stored = store.all()
+     prices = _prices_by_product(stored, rules)
+@@ -94,10 +117,11 @@ def get_settings(request: Request) -> SettingsResponse:
+                 product.name,
+                 reference_price(product.name, rules),
+                 prices.get(product.name),
+-                f"{product.currency} per {product.price_unit}",
++                _price_unit(product),
+             )
+             for product in rules.products
+         ],
++        month_prices=_month_prices(stored, rules),
+         fx_rates=[_in_use(pair, value, rates.get(pair)) for pair, value in rules.fx_rates],
+         rules=RulesResponse(
+             override_approvals=list(rules.override_approvals),
+@@ -141,7 +165,7 @@ def _set_rate(request: Request, kind: str, setting: str, name: str, old: float |
+     )
+     try:
+         with _settings_log(request).recording(change):
+-            _rate_store(request).set(kind, name, value, set_by=user_id)
++            market_rate_store(request.app).set(kind, name, value, set_by=user_id)
+     except ValueError as exc:
+         raise HTTPException(status_code=400, detail=str(exc)) from None
+ 
+@@ -158,6 +182,37 @@ def set_reference_price(body: RateRequest, request: Request) -> SettingsResponse
+     return get_settings(request)
+ 
+ 
++@router.post("/month-prices", response_model=SettingsResponse)
++def set_month_price(body: MonthPriceRequest, request: Request) -> SettingsResponse:
++    """Set or take away a product's price for one delivery month. Needs ``manage_settings``.
++
++    It values the desk's trades (``GET /positions/profit``).  The credit check does not use it.
++    """
++    try:
++        product = find_product(body.name, credit_rules_in_use(request.app).products)
++        months = months_in(body.month)
++        if len(months) != 1:
++            raise ValueError(f"'{body.month}' is not a single month")
++    except ValueError as exc:
++        raise HTTPException(status_code=400, detail=str(exc)) from None
++    name = month_price_name(product.name, months[0])
++    store = market_rate_store(request.app)
++    old = next((rate.value for rate in store.all() if (rate.kind, rate.name) == (MONTH_PRICE, name)), None)
++    if body.value is not None:
++        _set_rate(request, MONTH_PRICE, MONTH_PRICE, name, old, body.value)
++    elif old is not None:
++        change = SettingChange(
++            setting=MONTH_PRICE,
++            name=name,
++            old_value=format_number(old),
++            new_value="",
++            changed_by=request.state.user_id,
++        )
++        with _settings_log(request).recording(change):
++            store.remove(MONTH_PRICE, name)
++    return get_settings(request)
++
++
+ @router.post("/fx-rates", response_model=SettingsResponse)
+ def set_exchange_rate(body: RateRequest, request: Request) -> SettingsResponse:
+     """Set an exchange rate, used from the next order on. Needs ``manage_settings``."""
+diff --git a/hgraph_api/schemas/positions.py b/hgraph_api/schemas/positions.py
+index 686189d..86d1c31 100644
+--- a/hgraph_api/schemas/positions.py
++++ b/hgraph_api/schemas/positions.py
+@@ -7,10 +7,13 @@ from pydantic import BaseModel, ConfigDict
+ __all__ = (
+     "ContractUseResponse",
+     "LimitUseResponse",
++    "MonthProfitResponse",
++    "NotValuedResponse",
+     "OptionPositionResponse",
+     "PositionLimitsResponse",
+     "PositionResponse",
+     "PositionsResponse",
++    "ProfitResponse",
+     "UncountedTradeResponse",
+ )
+ 
+@@ -101,3 +104,37 @@ class PositionLimitsResponse(BaseModel):
+     limits_as_of: datetime | None
+     missing: str
+     contracts: list[ContractUseResponse]
++
++
++class MonthProfitResponse(BaseModel):
++    """What the desk's trades in one product for one delivery month have made.
++
++    :param price: The price they are compared with, or ``None`` if there is none.
++    :param is_month_price: Whether that is the month's own price, not the product's reference price.
++    :param price_set_at: When it was set while running, or ``None`` if it comes from the deployment's settings.
++    :param profit: Below zero for a loss, in ``currency``; ``None`` without a price.
++    """
++
++    instrument: str
++    month: str
++    currency: str
++    price: float | None
++    is_month_price: bool
++    price_set_at: datetime | None
++    profit: float | None
++
++
++class NotValuedResponse(BaseModel):
++    """A product with trades that are not in the profit at all, and why."""
++
++    model_config = ConfigDict(from_attributes=True)
++
++    instrument: str
++    reason: str
++
++
++class ProfitResponse(BaseModel):
++    """What the desk has made or lost, on trades made on this platform only."""
++
++    months: list[MonthProfitResponse]
++    not_valued: list[NotValuedResponse]
+diff --git a/hgraph_api/schemas/settings.py b/hgraph_api/schemas/settings.py
+index e1fe05f..851df91 100644
+--- a/hgraph_api/schemas/settings.py
++++ b/hgraph_api/schemas/settings.py
+@@ -5,6 +5,8 @@ from typing import Literal
+ from pydantic import BaseModel, Field
+ 
+ __all__ = (
++    "MonthPriceRequest",
++    "MonthPriceResponse",
+     "PersonResponse",
+     "RateRequest",
+     "RateResponse",
+@@ -32,6 +34,20 @@ class RateResponse(BaseModel):
+     updated_at: str = ""
+ 
+ 
++class MonthPriceResponse(BaseModel):
++    """The price of a product for one delivery month, used to value the desk's trades and nothing else.
++
++    :param month: Such as ``2027-01``.
++    """
++
++    name: str
++    month: str
++    value: float
++    unit: str
++    set_by: str
++    updated_at: str
++
++
+ class RulesResponse(BaseModel):
+     """What the platform does by itself.
+ 
+@@ -59,6 +75,7 @@ class RulesResponse(BaseModel):
+ 
+ class SettingsResponse(BaseModel):
+     reference_prices: list[RateResponse]
++    month_prices: list[MonthPriceResponse]
+     fx_rates: list[RateResponse]
+     rules: RulesResponse
+ 
+@@ -76,6 +93,15 @@ class RateRequest(BaseModel):
+     value: float
+ 
+ 
++class MonthPriceRequest(BaseModel):
++    """:param month: A delivery month, such as ``2027-01`` or ``January 2027``.
++    :param value: ``None`` to take the month's price away, so that the product's reference price is used."""
++
++    name: str = Field(min_length=1, max_length=200)
++    month: str = Field(min_length=1, max_length=50)
++    value: float | None
++
++
+ class RoleRequest(BaseModel):
+     """:param role: Empty to take the person's role away, so that they can do nothing."""
+ 
+diff --git a/hgraph_api/services/order_engine.py b/hgraph_api/services/order_engine.py
+index 9164e57..982cd5b 100644
+--- a/hgraph_api/services/order_engine.py
++++ b/hgraph_api/services/order_engine.py
+@@ -68,6 +68,7 @@ __all__ = (
+     "products_in_use",
+     "products_with_limits",
+     "firm_reports",
++    "market_rate_store",
+     "check_credit_message_settings",
+     "stop_order_engine",
+     "stop_engine_without_lock",
+@@ -613,10 +614,14 @@ def _utilized_as_of(counterparty: str, text: str | None, now: datetime) -> datet
+     return as_of
+ 
+ 
++def market_rate_store(app: FastAPI) -> MarketRateStore:
++    """Return the store of prices and rates set while running."""
++    return MarketRateStore(order_db_target(app, app.state.db_dir, MARKET_RATES_DB))
++
++
+ def credit_rules_in_use(app: FastAPI) -> CreditRules:
+     """Return the deployment's credit rules with the prices and rates set while running put first."""
+-    rates = MarketRateStore(order_db_target(app, app.state.db_dir, MARKET_RATES_DB))
+-    return with_market_rates(app.state.credit_rules, rates.current())
++    return with_market_rates(app.state.credit_rules, market_rate_store(app).current())
+ 
+ 
+ def sync_credit(engine: OrderEngine, credit_db: str, party_db: str, counterparty: str) -> None:
+diff --git a/hgraph_oms/market_rates.py b/hgraph_oms/market_rates.py
+index 75bab85..d9268f2 100644
+--- a/hgraph_oms/market_rates.py
++++ b/hgraph_oms/market_rates.py
+@@ -6,6 +6,9 @@ the credit limit's at an exchange rate.  Both can be given in the settings, whic
+ are read when the API starts; a value stored here is used in place of the setting
+ from the next order on.  Each records who set it and when, because an old price
+ understates or overstates what an order takes from a credit limit.
++
++A product can also have a price for one delivery month.  Those only value the desk's trades
++(:mod:`hgraph_oms.profit`): the credit check keeps to the product's one reference price.
+ """
+ 
+ import math
+@@ -16,9 +19,10 @@ from datetime import datetime, timezone
+ from hgraph_oms.db import Database, get_database
+ from hgraph_oms.model import MarketRates
+ 
+-__all__ = ("PRICE", "FX", "MarketRate", "MarketRateStore", "currency_pair")
++__all__ = ("PRICE", "MONTH_PRICE", "FX", "MarketRate", "MarketRateStore", "currency_pair", "month_price_name")
+ 
+ PRICE = "price"
++MONTH_PRICE = "month price"
+ FX = "fx"
+ 
+ _PAIR = re.compile(r"^([A-Za-z]{3})/([A-Za-z]{3})$")
+@@ -39,8 +43,9 @@ CREATE TABLE IF NOT EXISTS market_rates (
+ class MarketRate:
+     """One stored value.
+ 
+-    :param kind: ``PRICE`` or ``FX``.
+-    :param name: The product's name, or a currency pair such as ``EUR/USD``.
++    :param kind: ``PRICE``, ``MONTH_PRICE`` or ``FX``.
++    :param name: The product's name, that and a month (:func:`month_price_name`), or a currency pair such as
++        ``EUR/USD``.
+     """
+ 
+     kind: str
+@@ -50,6 +55,14 @@ class MarketRate:
+     updated_at: str = ""
+ 
+ 
++def month_price_name(product: str, month: str) -> str:
++    """Return what the price for a delivery month is stored under.
++
++    :param month: Such as ``2027-01``.
++    """
++    return f"{product} {month}"
++
++
+ def currency_pair(text: str) -> str:
+     """Return a currency pair in upper case, or an empty string if the text is not one."""
+     match = _PAIR.match(text.strip())
+@@ -85,7 +98,7 @@ class MarketRateStore:
+                 # The rate works both ways, so keeping EUR/USD and USD/EUR would let them disagree
+                 base, _, quote = name.partition("/")
+                 tx.execute("DELETE FROM market_rates WHERE kind = ? AND name = ?", (FX, f"{quote}/{base}"))
+-            elif kind != PRICE:
++            elif kind not in (PRICE, MONTH_PRICE):
+                 raise ValueError(f"unknown kind of rate '{kind}'")
+             tx.execute(
+                 "INSERT INTO market_rates (kind, name, value, set_by, updated_at) VALUES (?, ?, ?, ?, ?) "
+diff --git a/hgraph_oms/positions.py b/hgraph_oms/positions.py
+index 29f00d8..30ad970 100644
+--- a/hgraph_oms/positions.py
++++ b/hgraph_oms/positions.py
+@@ -13,7 +13,7 @@ from functools import lru_cache
+ from typing import Iterable
+ from zoneinfo import ZoneInfo
+ 
+-from hgraph_oms.model import OrderSnapshot
++from hgraph_oms.model import OrderDetails, OrderSnapshot
+ from hgraph_oms.strips import month_amounts
+ from hgraph_oms.products import (
+     TERM,
+@@ -26,7 +26,7 @@ from hgraph_oms.products import (
+     quantity_terms,
+ )
+ 
+-__all__ = ("Position", "UncountedTrade", "desk_positions")
++__all__ = ("Position", "UncountedTrade", "current_months", "desk_positions", "traded_months")
+ 
+ 
+ @dataclass(frozen=True, kw_only=True)
+@@ -89,6 +89,24 @@ def _monthly_amounts(unit: str, delivery_period: str, product: ProductSpec) -> t
+     return tuple((month, terms.size * part / sum(share)) for month, part in zip(months, share))
+ 
+ 
++def traded_months(details: OrderDetails, product: ProductSpec) -> tuple[tuple[str, float], ...]:
++    """Return how much one unit of the order's quantity delivers in each month, in the product's price unit.
++
++    :raises ValueError: If the order cannot be counted: its unit, period or side is not understood.
++    """
++    if details.side not in ("Buy", "Sell"):
++        raise ValueError(f"Side '{details.side}' is neither Buy nor Sell")
++    if details.months:
++        strip = month_amounts(details.months, details.unit, product)
++        return tuple((month, amount / details.quantity) for month, amount in strip.items() if amount)
++    return _monthly_amounts(details.unit, details.delivery_period, product)
++
++
++def current_months(products: Iterable[ProductSpec], now: datetime) -> dict[str, str]:
++    """Return the month it is where each product is delivered, by the product's name."""
++    return {p.name: _month_of(now.astimezone(ZoneInfo(p.timezone)).date()) for p in products}
++
++
+ def desk_positions(
+     orders: Iterable[OrderSnapshot], products: Iterable[ProductSpec], *, now: datetime
+ ) -> tuple[tuple[Position, ...], tuple[UncountedTrade, ...]]:
+@@ -100,7 +118,7 @@ def desk_positions(
+     :param now: An aware time.
+     """
+     products = tuple(products)
+-    this_month = {p.name: _month_of(now.astimezone(ZoneInfo(p.timezone)).date()) for p in products}
++    this_month = current_months(products, now)
+     # By product, month, option type and strike
+     bought: dict[tuple[str, str, str, float], float] = defaultdict(float)
+     sold: dict[tuple[str, str, str, float], float] = defaultdict(float)
+@@ -114,12 +132,7 @@ def desk_positions(
+         details = order.details
+         try:
+             product = find_product(details.instrument, products)
+-            amounts = _monthly_amounts(details.unit, details.delivery_period, product)
+-            if details.months:
+-                strip = month_amounts(details.months, details.unit, product)
+-                amounts = tuple((month, amount / details.quantity) for month, amount in strip.items() if amount)
+-            if details.side not in ("Buy", "Sell"):
+-                raise ValueError(f"Side '{details.side}' is neither Buy nor Sell")
++            amounts = traded_months(details, product)
+         except ValueError as exc:
+             uncounted.extend(
+                 UncountedTrade(trade_id=f"{order.order_id}-{fill.fill_id}", reason=str(exc)) for fill in fills
+diff --git a/hgraph_oms/profit.py b/hgraph_oms/profit.py
+new file mode 100644
+index 0000000..127c0e3
+--- /dev/null
++++ b/hgraph_oms/profit.py
+@@ -0,0 +1,114 @@
++"""
++What the desk has made or lost, by product and delivery month (pure).
++
++Each trade is compared with the price now: a buy has made what the price has risen since, a sell what it has
++fallen.  It covers the same trades and months as :mod:`hgraph_oms.positions`, so it leaves out trades entered
++straight into the ETRM and months that are over.  Nothing is discounted, and there are no fees.
++"""
++
++from collections import defaultdict
++from dataclasses import dataclass
++from datetime import datetime
++from typing import Iterable, Mapping
++
++from hgraph_oms.model import OrderSnapshot
++from hgraph_oms.positions import current_months, traded_months
++from hgraph_oms.products import ProductSpec, find_product
++
++__all__ = ("MonthProfit", "NotValued", "desk_profit")
++
++
++@dataclass(frozen=True, kw_only=True)
++class MonthProfit:
++    """What the trades in one product for one delivery month have made.
++
++    :param price: The price they are compared with, or ``None`` if the product has none.
++    :param is_month_price: Whether that is the month's own price, not the product's one price for any month.
++    :param profit: Below zero for a loss, in ``currency``; ``None`` without a price.
++    """
++
++    instrument: str
++    month: str
++    currency: str
++    price: float | None
++    is_month_price: bool
++    profit: float | None
++
++
++@dataclass(frozen=True, kw_only=True)
++class NotValued:
++    """A product whose trades are not in the profit at all, and why."""
++
++    instrument: str
++    reason: str
++
++
++def _check_can_be_valued(product: ProductSpec) -> None:
++    if product.is_option:
++        raise ValueError("Options are not valued: there are no option prices")
++    if product.is_index_priced:
++        raise ValueError(
++            "Trades at an index plus or minus an amount are not valued: there are no prices for the amount"
++        )
++
++
++def desk_profit(
++    orders: Iterable[OrderSnapshot],
++    products: Iterable[ProductSpec],
++    *,
++    prices: Mapping[str, float],
++    month_prices: Mapping[tuple[str, str], float],
++    now: datetime,
++) -> tuple[tuple[MonthProfit, ...], tuple[NotValued, ...]]:
++    """Return what the desk has made, in the order of the product list and then by month, and what is not in it.
++
++    :param prices: A price for each product, by its own name, for months without one of their own.
++    :param month_prices: A price for a product and delivery month, such as ``("Henry Hub Natural Gas", "2027-01")``.
++    :param now: An aware time.
++    """
++    products = tuple(products)
++    first_month = current_months(products, now)
++    # Net amount, and what was paid for it less what was received, by product and month
++    held: dict[tuple[str, str], float] = defaultdict(float)
++    paid: dict[tuple[str, str], float] = defaultdict(float)
++    not_valued: dict[NotValued, None] = {}  # in the order found
++
++    for order in orders:
++        fills = [fill for fill in order.fills if not fill.cancelled]
++        if not fills:
++            continue
++        details = order.details
++        name = details.instrument
++        try:
++            product = find_product(name, products)
++            name = product.name
++            _check_can_be_valued(product)
++            amounts = traded_months(details, product)
++        except ValueError as exc:
++            not_valued[NotValued(instrument=name, reason=str(exc))] = None
++            continue
++        own_prices = {month.month: month.price for month in details.months if month.price is not None}
++        sign = 1 if details.side == "Buy" else -1
++        quantity = sum(fill.quantity for fill in fills)
++        cost = sum(fill.quantity * fill.price for fill in fills)
++        for month, amount in amounts:
++            if month >= first_month[name]:
++                held[name, month] += sign * quantity * amount
++                at_own_price = month in own_prices
++                paid[name, month] += sign * amount * (quantity * own_prices[month] if at_own_price else cost)
++
++    found = []
++    for product in products:
++        for key in sorted(key for key in held if key[0] == product.name):
++            price = month_prices.get(key, prices.get(product.name))
++            found.append(
++                MonthProfit(
++                    instrument=product.name,
++                    month=key[1],
++                    currency=product.currency,
++                    price=price,
++                    is_month_price=key in month_prices,
++                    profit=None if price is None else round(held[key] * price - paid[key], 2),
++                )
++            )
++    return tuple(found), tuple(not_valued)
+diff --git a/tests/hgraph_api/test_api.py b/tests/hgraph_api/test_api.py
+index 7a185cc..6d471bc 100644
+--- a/tests/hgraph_api/test_api.py
++++ b/tests/hgraph_api/test_api.py
+@@ -1270,6 +1270,41 @@ def test_positions_follow_the_trades(client):
+     assert client.get("/api/v1/positions").json()["positions"][0]["net"] == 12000
+ 
+ 
++def test_profit_follows_the_prices(client, users):
++    users(admin="Super User", sales1="Sales", fincon="FinCon")
++    order_id = _working_order(client, delivery_period="Q1 2090")
++    client.post(f"/api/v1/orders/{order_id}/fills", json={"quantity": "20000", "price": "3.40"})
++
++    def months(**headers):
++        found = client.get("/api/v1/positions/profit", headers=headers)
++        assert found.status_code == 200, found.text
++        assert found.json()["not_valued"] == []
++        return found.json()["months"]
++
++    def price(path, **body):
++        body = {"name": "Henry Hub Natural Gas", **body}
++        assert client.post(f"/api/v1/settings/{path}", json=body, headers={"X-User-Id": "admin"}).status_code == 200
++
++    # The deployment's settings give a price, which does not say how old it is
++    assert [(m["month"], m["price"], m["price_set_at"]) for m in months()] == [
++        ("2090-01", 3.5, None),
++        ("2090-02", 3.5, None),
++        ("2090-03", 3.5, None),
++    ]
++    price("prices", value=3.6)
++    price("month-prices", month="2090-02", value=3.3)
++    january, february, _march = months(**{"X-User-Id": "fincon"})
++    assert (january["price"], january["is_month_price"], january["currency"]) == (3.6, False, "USD")
++    assert (february["price"], february["is_month_price"]) == (3.3, True)
++    assert february["price_set_at"] > january["price_set_at"]
++    # The 20,000 MMBtu are spread over 90 days
++    assert january["profit"] == pytest.approx(20_000 * 31 / 90 * 0.2, abs=0.01)
++    assert february["profit"] == pytest.approx(-20_000 * 28 / 90 * 0.1, abs=0.01)
++
++    for user in ("sales1", "ai-agent"):
++        assert client.get("/api/v1/positions/profit", headers={"X-User-Id": user}).status_code == 403
++
++
+ @pytest.mark.parametrize("setting,refused", [("correct", "cancel"), ("cancel", "correct")])
+ def test_a_customer_can_keep_trade_changes_in_the_etrm(client, setting, refused):
+     setattr(client.app.state, f"trade_{refused}_allowed", False)
+diff --git a/tests/hgraph_api/test_settings.py b/tests/hgraph_api/test_settings.py
+index abe28e6..169201a 100644
+--- a/tests/hgraph_api/test_settings.py
++++ b/tests/hgraph_api/test_settings.py
+@@ -204,3 +204,51 @@ def test_a_trader_does_not_see_the_changes(make_client):
+ def test_the_rules_cannot_be_changed(make_client, users, method):
+     users(admin="Super User")
+     assert make_client().request(method, "/api/v1/settings", headers=ADMIN).status_code == 403
++
++
++def test_a_price_for_one_month_is_set_and_taken_away(admin_client):
++    for month, value in (("January 2090", 4.0), ("2090-01", 4.5)):
++        response = admin_client.post(
++            "/api/v1/settings/month-prices", json={"name": "HH", "month": month, "value": value}
++        )
++        assert response.status_code == 200, response.text
++    (price,) = response.json()["month_prices"]
++    assert price.pop("updated_at")
++    assert price == {
++        "name": "Henry Hub Natural Gas",
++        "month": "2090-01",
++        "value": 4.5,
++        "unit": "USD per MMBtu",
++        "set_by": "admin",
++    }
++    # The price the credit check uses is another one
++    assert _by_name(response.json()["reference_prices"])["Henry Hub Natural Gas"]["value"] is None
++
++    for _ in range(2):  # the second time there is nothing to take away, and nothing to record
++        response = admin_client.post(
++            "/api/v1/settings/month-prices", json={"name": "HH", "month": "2090-01", "value": None}
++        )
++        assert response.json()["month_prices"] == []
++    name = "Henry Hub Natural Gas 2090-01"
++    assert _changes(admin_client) == [
++        ("month price", name, "4.5", "", "admin"),
++        ("month price", name, "4", "4.5", "admin"),
++        ("month price", name, "", "4", "admin"),
++    ]
++
++
++@pytest.mark.parametrize(
++    "name,month,value", [("HH", "Q1 2090", 4), ("HH", "soon", 4), ("Coal", "2090-01", 4), ("HH", "2090-01", 0)]
++)
++def test_a_month_price_that_makes_no_sense_is_refused(admin_client, name, month, value):
++    response = admin_client.post("/api/v1/settings/month-prices", json={"name": name, "month": month, "value": value})
++    assert response.status_code == 400
++    assert _changes(admin_client) == []
++
++
++@pytest.mark.parametrize("user", ["trader1", "ai-agent"])
++def test_only_an_administrator_sets_a_month_price(make_client, user):
++    body = {"name": "HH", "month": "2090-01", "value": 4}
++    assert (
++        make_client().post("/api/v1/settings/month-prices", json=body, headers={"X-User-Id": user}).status_code == 403
++    )
+diff --git a/tests/hgraph_oms/test_profit.py b/tests/hgraph_oms/test_profit.py
+new file mode 100644
+index 0000000..e9fa23e
+--- /dev/null
++++ b/tests/hgraph_oms/test_profit.py
+@@ -0,0 +1,127 @@
++"""Tests for what the desk has made or lost."""
++
++from dataclasses import replace
++from datetime import datetime, timezone
++
++import pytest
++
++from hgraph_oms.model import OrderDetails, OrderFill, OrderSnapshot, OrderStatus, StripMonth
++from hgraph_oms.positions import desk_positions
++from hgraph_oms.products import DEFAULT_PRODUCTS, find_product
++from hgraph_oms.profit import desk_profit
++from hgraph_oms.strips import with_months
++
++_NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
++_GAS = "Henry Hub Natural Gas"
++_TTF = "TTF Natural Gas"
++
++
++def _order(*fills, instrument=_GAS, side="Buy", unit="MMBtu", period="January 2027", **details):
++    """An order with a fill for each (quantity, price)."""
++    terms = OrderDetails(
++        instrument=instrument,
++        side=side,
++        quantity=sum(quantity for quantity, _price in fills),
++        unit=unit,
++        price=3.5,
++        delivery_period=period,
++        **details,
++    )
++    made = tuple(OrderFill(quantity=q, price=price, fill_id=f"F{n}") for n, (q, price) in enumerate(fills, 1))
++    return OrderSnapshot(order_id="O1", details=terms, status=OrderStatus.FILLED, fills=made)
++
++
++def _profit(*orders, prices=None, month_prices=None, products=DEFAULT_PRODUCTS, now=_NOW):
++    return desk_profit(orders, products, prices=prices or {}, month_prices=month_prices or {}, now=now)
++
++
++def _made(*orders, **options) -> dict[str, float | None]:
++    months, not_valued = _profit(*orders, **options)
++    assert not_valued == ()
++    return {month.month: month.profit for month in months}
++
++
++@pytest.mark.parametrize("side,expected", [("Buy", 2_000), ("Sell", -2_000)])
++def test_a_buy_makes_what_the_price_rises_and_a_sell_loses_it(side, expected):
++    assert _made(_order((10_000, 3.5), side=side), prices={_GAS: 3.7}) == {"2027-01": expected}
++
++
++def test_what_was_bought_and_sold_again_is_made_whatever_the_price():
++    orders = (_order((10_000, 3.5)), _order((10_000, 3.6), side="Sell"))
++    for price in (1.0, 9.0):
++        assert _made(*orders, prices={_GAS: price}) == {"2027-01": 1_000}
++
++
++def test_a_month_uses_its_own_price_and_the_others_the_product_s():
++    order = _order((1, 3.0), unit="lots", period="Q1 2027")
++    months, _ = _profit(order, prices={_GAS: 3.1}, month_prices={(_GAS, "2027-02"): 2.5, (_GAS, "2028-02"): 9.0})
++    assert [(m.month, m.price, m.is_month_price, m.profit) for m in months] == [
++        ("2027-01", 3.1, False, 1_000),
++        ("2027-02", 2.5, True, -5_000),
++        ("2027-03", 3.1, False, 1_000),
++    ]
++
++
++def test_a_rate_is_worth_its_hours_in_the_product_s_currency():
++    (month,), _ = _profit(_order((2, 30.0), instrument="TTF", unit="MW"), prices={_TTF: 31.0})
++    assert (month.instrument, month.currency, month.profit) == (_TTF, "EUR", 2 * 744)
++
++
++@pytest.mark.parametrize("own_prices,expected", [((3.0, 4.0, 3.5), [5_000, -10_000, 0]), ((None,) * 3, [0] * 3)])
++def test_a_strip_uses_each_month_s_volume_and_price(own_prices, expected):
++    """Without prices of their own, the months are all at the price of the fill."""
++    strip = tuple(
++        StripMonth(month=month, quantity=lots, price=price)
++        for month, lots, price in zip(("2027-01", "2027-02", "2027-03"), (1, 2, 3), own_prices)
++    )
++    order = _order((1, 3.5), unit="lots", period="Q1 2027")
++    details = with_months(order.details, strip, find_product(_GAS))
++    order = replace(order, details=details, fills=(replace(order.fills[0], quantity=details.quantity),))
++    assert list(_made(order, prices={_GAS: 3.5}).values()) == pytest.approx(expected, abs=0.01)
++
++
++def test_without_a_price_the_month_is_there_but_not_valued():
++    assert _made(_order((10_000, 3.5))) == {"2027-01": None}
++
++
++def test_a_price_of_zero_or_less_paid_for_a_trade_counts():
++    assert _made(_order((100, -5.0), instrument="PJM West", unit="MWh"), prices={"PJM Western Hub Power": 20.0}) == {
++        "2027-01": 2_500
++    }
++
++
++def test_it_covers_the_same_months_as_the_position():
++    order = _order((1, 3.5), unit="lots", period="Q4 2026")
++    positions, _ = desk_positions([order], DEFAULT_PRODUCTS, now=_NOW)
++    assert list(_made(order, prices={_GAS: 3.6})) == [p.month for p in positions] == ["2026-12"]
++    assert _made(order, now=datetime(2027, 1, 2, tzinfo=timezone.utc)) == {}
++
++
++def test_cancelled_trades_do_not_count():
++    order = _order((10_000, 3.5), (10_000, 3.0))
++    order = replace(order, fills=(order.fills[0], replace(order.fills[1], cancelled=True)))
++    assert _made(order, prices={_GAS: 3.6}) == {"2027-01": 1_000}
++
++
++@pytest.mark.parametrize(
++    "instrument,details,reason",
++    [
++        ("Gas Option", {"option_type": "Call", "strike": 4.0}, "no option prices"),
++        ("Gas at Index", {}, "index plus or minus"),
++        ("Brent", {}, "not in the product reference data"),
++    ],
++)
++def test_what_cannot_be_valued_is_named_once(instrument, details, reason):
++    gas = find_product(_GAS)
++    products = (
++        *DEFAULT_PRODUCTS,
++        replace(gas, name="Gas Option", pricing_instrument="option", aliases=(), tickers=()),
++        replace(gas, name="Gas at Index", pricing_instrument="physical_index", aliases=(), tickers=()),
++    )
++    odd = _order((100, 0.05), instrument=instrument, **details)
++    months, not_valued = _profit(
++        odd, odd, _order((10_000, 3.5)), prices={_GAS: 3.6, instrument: 3.6}, products=products
++    )
++    assert [(month.instrument, month.profit) for month in months] == [(_GAS, 1_000)]
++    assert [found.instrument for found in not_valued] == [instrument]
++    assert reason in not_valued[0].reason

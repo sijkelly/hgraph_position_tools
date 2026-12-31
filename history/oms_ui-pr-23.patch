@@ -1,0 +1,654 @@
+diff --git a/CLAUDE.md b/CLAUDE.md
+index d01e15d..191f50b 100644
+--- a/CLAUDE.md
++++ b/CLAUDE.md
+@@ -164,6 +164,8 @@ hgraph_oms_ui/
+     │   │   ├── OrderFills.tsx         # An order's fills, with a link to them on the Trades page
+     │   │   ├── DeskPosition.tsx       # Position in lots: underlyings down, months across, for traders
+     │   │   ├── DeskLimits.tsx         # Futures and listed options against exchange limits, for the whole firm if it reports
++    │   │   ├── DeskProfit.tsx         # Made or lost by product and month, at the prices set; not shown to Sales
++    │   │   ├── profitGrid.ts, Money.tsx # Profits -> the lines of that grid (pure); an amount, plus or minus
+     │   │   ├── LimitCell.tsx, Net.tsx # A position with its limit; a figure in lots, plus or minus
+     │   │   ├── positionGrid.ts        # Positions -> the lines and months of that grid (pure)
+     │   │   ├── DeskStatus.tsx         # Status in colour: amber act, red problem, green done, grey under way
+@@ -205,6 +207,7 @@ hgraph_oms_ui/
+     │   ├── settings/                  # One section each; SettingsTable and Loaded are shared
+     │   │   ├── StatusSection.tsx, PeopleSection.tsx, ProductsSection.tsx
+     │   │   ├── PricesSection.tsx, RulesSection.tsx, ChangesSection.tsx
++    │   │   ├── MonthPrices.tsx, MonthPriceForm.tsx     # Prices for one delivery month, for profit and loss
+     │   │   ├── ChangeRateForm.tsx, ChangeRoleForm.tsx  # For administrators
+     │   │   └── roles.ts               # What a role allows, in words
+     │   └── shared/
+diff --git a/e2e/profit.spec.ts b/e2e/profit.spec.ts
+new file mode 100644
+index 0000000..0f71d3b
+--- /dev/null
++++ b/e2e/profit.spec.ts
+@@ -0,0 +1,96 @@
++import { expect, test, type APIRequestContext, type Page } from "@playwright/test";
++import { GAS_ORDER, openAs, switchTo } from "./helpers";
++
++// A product no other test trades at the times and prices used here
++const OIL = { ...GAS_ORDER, instrument: "WTI Crude Oil", quantity: "2", unit: "lots", price: "70" };
++const profit = (page: Page) => page.getByRole("region", { name: "Profit and loss" });
++
++function month(ahead: number): string {
++  const now = new Date();
++  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + ahead, 1)).toISOString().slice(0, 7);
++}
++
++async function trade(request: APIRequestContext, terms: object) {
++  const entered = await request.post("/api/v1/orders", { headers: { "X-User-Id": "sales1" }, data: { ...OIL, ...terms } });
++  expect(entered.status(), await entered.text()).toBe(201);
++  const { order_id, quantity, price } = (await entered.json()) as Record<string, string>;
++  for (const data of [{ status: "Working" }, { status: "Filled", filled_quantity: quantity, fill_price: price }]) {
++    const done = await request.patch(`/api/v1/orders/${order_id}`, { headers: { "X-User-Id": "demo" }, data });
++    expect(done.ok(), await done.text()).toBe(true);
++  }
++}
++
++test("an administrator prices two months, and a trader sees what the desk has made and lost", async ({ page, request }) => {
++  await trade(request, { delivery_period: month(3) });
++  await trade(request, { delivery_period: month(4), side: "Sell", quantity: "1" });
++
++  await openAs(page, "admin", "/settings");
++  await page.getByRole("button", { name: "Reference prices" }).click();
++  await page.getByRole("button", { name: "Set a month's price" }).click();
++  const form = page.getByRole("form", { name: "Set a month's price" });
++  await form.getByLabel("Product").selectOption("WTI Crude Oil");
++  await form.getByLabel("Month").fill(month(3));
++  await form.getByLabel("Price").fill("71.5");
++  await form.getByRole("button", { name: "Save" }).click();
++  await expect(form).toContainText("is now 71.5");
++  // It has moved on to the next month
++  await expect(form.getByLabel("Month")).toHaveValue(month(4));
++  await form.getByLabel("Price").fill("72");
++  await form.getByRole("button", { name: "Save" }).click();
++  await expect(form).toContainText("is now 72");
++
++  await page.getByRole("link", { name: "Desk" }).click();
++  await switchTo(page, "demo");
++  const cells = profit(page).getByRole("row", { name: /^WTI Crude Oil/ }).getByRole("cell");
++  await expect(cells.nth(4)).toHaveText("+3,000at 71.5"); // 2,000 bbl bought at 70
++  await expect(cells.nth(5)).toHaveText("-2,000at 72"); // 1,000 bbl sold at 70
++  await expect(cells.nth(0)).toHaveText("+1,000");
++  await expect(profit(page).getByRole("row", { name: /^All in USD/ })).toBeVisible();
++
++  // Taking a month's price away brings back the product's reference price
++  await switchTo(page, "admin");
++  await page.goto("/settings");
++  await page.getByRole("button", { name: "Reference prices" }).click();
++  const prices = page.getByRole("region", { name: "Prices by month" });
++  await expect(prices.getByRole("row")).toHaveCount(3);
++  for (const left of [2, 0]) {
++    await prices.getByRole("button", { name: /^Remove WTI/ }).first().click();
++    await expect(prices.getByRole("row")).toHaveCount(left);
++  }
++});
++
++test("Sales does not see profit and loss, and only an administrator can set prices", async ({ page }) => {
++  await openAs(page, "sales1", "/");
++  await expect(page.getByRole("region", { name: "Orders" })).toBeVisible();
++  await expect(profit(page)).toHaveCount(0);
++  await switchTo(page, "demo");
++  await expect(profit(page)).toBeVisible();
++  await page.goto("/settings");
++  await page.getByRole("button", { name: "Reference prices" }).click();
++  await expect(page.getByRole("heading", { name: "Prices by month" })).toBeVisible();
++  await expect(page.getByRole("button", { name: "Set a month's price" })).toHaveCount(0);
++});
++
++test("it says what has no price, what is not valued and which prices are old", async ({ page }) => {
++  const one = { month: month(1), currency: "USD", is_month_price: false, price_set_at: null };
++  const json = {
++    months: [
++      { ...one, instrument: "Gas", price: 3.5, profit: -1200.4, price_set_at: "2026-01-01T09:00:00Z" },
++      { ...one, instrument: "Gas", month: month(14), price: 3.5, profit: 200 },
++      { ...one, instrument: "Power", price: null, profit: null },
++      { ...one, instrument: "TTF", currency: "EUR", price: 30, profit: 50 },
++    ],
++    not_valued: [{ instrument: "Gas Option", reason: "Options are not valued: there are no option prices" }],
++  };
++  await page.route("**/api/v1/positions/profit", (route) => route.fulfill({ json }));
++  await openAs(page, "demo", "/");
++  await expect(profit(page)).toContainText("Prices more than a day old: Gas.");
++  await expect(profit(page)).toContainText("Gas Option: Options are not valued");
++  const line = (name: RegExp) => profit(page).getByRole("row", { name }).getByRole("cell");
++  await expect(line(/^Gas/).first()).toHaveText("-1,000");
++  await expect(line(/^Gas/).last()).toHaveText("+200");
++  await expect(line(/^Power/).first()).toHaveText("No price");
++  await expect(line(/^All in USD/).first()).toHaveText("-1,000");
++  await expect(line(/^All in EUR/).first()).toHaveText("+50");
++  await expect(profit(page)).toContainText("Totals leave out months with no price.");
++});
+diff --git a/src/api/hooks.ts b/src/api/hooks.ts
+index dfce7ec..afe787b 100644
+--- a/src/api/hooks.ts
++++ b/src/api/hooks.ts
+@@ -10,6 +10,7 @@ import type {
+   CreditRoom,
+   CreditUtilization,
+   DeskPositions,
++  DeskProfit,
+   LegalEntity,
+   TradingRelationship,
+   Portfolio,
+@@ -306,6 +307,15 @@ export function usePositionLimits() {
+   });
+ }
+ 
++/** What the desk has made or lost. The API only tells those who trade or do the accounts. */
++export function useProfit() {
++  return useQuery({
++    queryKey: ["positions", "profit"],
++    queryFn: () => get<DeskProfit>("/api/v1/positions/profit"),
++    refetchInterval: 5_000,
++  });
++}
++
+ export function useOrderTrades(orderId: string) {
+   return useQuery({
+     queryKey: ["trades", orderId],
+@@ -543,6 +553,16 @@ export function useSetRate() {
+   });
+ }
+ 
++/** Set a product's price for one delivery month; null takes it away. */
++export function useSetMonthPrice() {
++  const refresh = useRefreshSettings();
++  return useMutation({
++    mutationFn: (price: { name: string; month: string; value: number | null }) =>
++      post<PlatformSettings>("/api/v1/settings/month-prices", price),
++    onSettled: () => void refresh(),
++  });
++}
++
+ /** Give someone a role; an empty one takes theirs away. */
+ export function useSetRole() {
+   const refresh = useRefreshSettings();
+diff --git a/src/api/types.ts b/src/api/types.ts
+index 1549af5..f4b4018 100644
+--- a/src/api/types.ts
++++ b/src/api/types.ts
+@@ -372,6 +372,29 @@ export interface PositionLimits {
+   contracts: { instrument: string; months: LimitUse[]; all_months: LimitUse }[];
+ }
+ 
++/** What the desk's trades in one product for one delivery month have made. */
++export interface MonthProfit {
++  instrument: string;
++  /** The delivery month, as "2027-01" */
++  month: string;
++  currency: string;
++  /** The price the trades are compared with, or null if there is none */
++  price: number | null;
++  /** Whether that is the month's own price, not the product's reference price */
++  is_month_price: boolean;
++  /** Null if the price comes from the deployment's settings, which do not say how old it is */
++  price_set_at: string | null;
++  /** Below zero for a loss; null without a price */
++  profit: number | null;
++}
++
++/** What the desk has made or lost, on trades made on this platform only. */
++export interface DeskProfit {
++  months: MonthProfit[];
++  /** Products with trades that are not in it at all, and why */
++  not_valued: { instrument: string; reason: string }[];
++}
++
+ export interface UserEntitlements {
+   user_id: string;
+   role: string;
+@@ -424,8 +447,20 @@ export interface TradingRules {
+   ai_reading: boolean;
+ }
+ 
++/** A product's price for one delivery month. It values the desk's trades, and credit does not use it. */
++export interface MonthPrice {
++  name: string;
++  /** Such as "2027-01" */
++  month: string;
++  value: number;
++  unit: string;
++  set_by: string;
++  updated_at: string;
++}
++
+ export interface PlatformSettings {
+   reference_prices: RateInUse[];
++  month_prices: MonthPrice[];
+   fx_rates: RateInUse[];
+   rules: TradingRules;
+ }
+diff --git a/src/components/desk/DeskProfit.tsx b/src/components/desk/DeskProfit.tsx
+new file mode 100644
+index 0000000..4be2c28
+--- /dev/null
++++ b/src/components/desk/DeskProfit.tsx
+@@ -0,0 +1,132 @@
++import { useProfit } from "@/api/hooks";
++import type { MonthProfit } from "@/api/types";
++import Notice from "@/components/shared/Notice";
++import { formatMonth } from "@/lib/utils";
++import Money from "./Money";
++import { profitGrid, sum } from "./profitGrid";
++
++const DAY = 24 * 60 * 60 * 1000;
++const noPrice = <span className="text-xs text-amber-800">No price</span>;
++
++function ProfitCell({ month }: { month: MonthProfit | undefined }) {
++  if (!month) return <Money value={0} />;
++  if (month.profit === null) return noPrice;
++  return (
++    <>
++      <Money value={month.profit} />
++      <span className="block text-xs text-slate-500">at {month.price}</span>
++    </>
++  );
++}
++
++/** What the desk has made or lost, laid out like its position. */
++export default function DeskProfit() {
++  const { data, error, dataUpdatedAt } = useProfit();
++  const profits = data?.months ?? [];
++  const notValued = data?.not_valued ?? [];
++  const { months, lines } = profitGrid(profits, new Date(dataUpdatedAt).toISOString().slice(0, 7));
++  const showLater = profits.some(({ month }) => month > months[months.length - 1]);
++  // Currencies are never added together
++  const currencies = [...new Set(lines.map((line) => line.currency))];
++  const hasUnpriced = profits.some(({ profit }) => profit === null);
++  const old = [
++    ...new Set(
++      profits.filter((p) => p.price_set_at && dataUpdatedAt - Date.parse(p.price_set_at) > DAY).map((p) => p.instrument),
++    ),
++  ];
++  const heading = "px-2 py-2.5 text-right font-medium whitespace-nowrap";
++  const cell = "px-2 py-2.5 text-right align-top whitespace-nowrap tabular-nums";
++
++  return (
++    <section aria-labelledby="desk-profit">
++      <h2 id="desk-profit" className="mb-3 text-lg font-semibold text-slate-800">
++        Profit and loss
++      </h2>
++      <div className="space-y-3">
++        {error && <Notice tone="error">Profit and loss could not be refreshed: {error.message}</Notice>}
++        {old.length > 0 && <Notice tone="warning">Prices more than a day old: {old.join(", ")}.</Notice>}
++        {notValued.length > 0 && (
++          <Notice tone="warning">
++            Not in these figures:
++            <ul>
++              {notValued.map(({ instrument, reason }) => (
++                <li key={instrument + reason}>
++                  {instrument}: {reason}
++                </li>
++              ))}
++            </ul>
++          </Notice>
++        )}
++        {data && lines.length === 0 && (
++          <p className="rounded-lg border border-slate-200 bg-white px-4 py-6 text-sm text-slate-500">Nothing to value.</p>
++        )}
++        {lines.length > 0 && (
++          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
++            <table className="w-full text-sm">
++              <thead>
++                <tr className="border-b border-slate-200 text-xs text-slate-500">
++                  <th scope="col" className="px-3 py-2.5 text-left font-medium">
++                    Underlying
++                  </th>
++                  <th scope="col" className={heading}>
++                    Total
++                  </th>
++                  {months.map((month) => (
++                    <th key={month} scope="col" className={heading}>
++                      {formatMonth(month)}
++                    </th>
++                  ))}
++                  {showLater && (
++                    <th scope="col" className={heading}>
++                      Later
++                    </th>
++                  )}
++                </tr>
++              </thead>
++              <tbody className="divide-y divide-slate-200">
++                {lines.map((line) => (
++                  <tr key={line.instrument}>
++                    <th scope="row" className="px-3 py-2.5 text-left align-top font-semibold">
++                      {line.instrument}
++                      <span className="block text-xs font-normal text-slate-500">{line.currency}</span>
++                    </th>
++                    <td className={cell}>
++                      {profits.some((p) => p.instrument === line.instrument && p.profit !== null) ? (
++                        <Money value={line.total} />
++                      ) : (
++                        noPrice
++                      )}
++                    </td>
++                    {line.months.map((month, column) => (
++                      <td key={months[column]} className={cell}>
++                        <ProfitCell month={month} />
++                      </td>
++                    ))}
++                    {showLater && <td className={cell}>{line.later === null ? noPrice : <Money value={line.later} />}</td>}
++                  </tr>
++                ))}
++              </tbody>
++              <tfoot>
++                {currencies.map((currency) => (
++                  <tr key={currency} className="border-t border-slate-300">
++                    <th scope="row" className="px-3 py-2.5 text-left font-semibold">
++                      All in {currency}
++                    </th>
++                    <td className={cell}>
++                      <Money value={sum(profits.filter((p) => p.currency === currency))} />
++                    </td>
++                    <td colSpan={months.length + (showLater ? 1 : 0)} />
++                  </tr>
++                ))}
++              </tfoot>
++            </table>
++          </div>
++        )}
++      </div>
++      <p className="mt-2 text-xs text-slate-500">
++        Since each trade was made, at the prices an administrator last set, not live ones. Trades made on this platform
++        only, for months that are not over.{hasUnpriced && " Totals leave out months with no price."}
++      </p>
++    </section>
++  );
++}
+diff --git a/src/components/desk/Money.tsx b/src/components/desk/Money.tsx
+new file mode 100644
+index 0000000..b920c73
+--- /dev/null
++++ b/src/components/desk/Money.tsx
+@@ -0,0 +1,12 @@
++import { cn } from "@/lib/utils";
++
++/** Money made, above zero, or lost, in whole units of its currency. */
++export default function Money({ value }: { value: number }) {
++  const amount = Math.round(value) || 0; // never "-0"
++  return (
++    <span className={cn("text-slate-400", amount > 0 && "font-semibold text-green-700", amount < 0 && "font-semibold text-red-700")}>
++      {amount > 0 && "+"}
++      {amount.toLocaleString("en-US")}
++    </span>
++  );
++}
+diff --git a/src/components/desk/positionGrid.ts b/src/components/desk/positionGrid.ts
+index 8daf292..a89fde2 100644
+--- a/src/components/desk/positionGrid.ts
++++ b/src/components/desk/positionGrid.ts
+@@ -14,7 +14,7 @@ export interface PositionLine {
+ const MONTHS_SHOWN = 12;
+ 
+ /** The month this many after another: ("2026-12", 1) -> "2027-01" */
+-function monthAfter(month: string, count: number): string {
++export function monthAfter(month: string, count: number): string {
+   const [year, number] = month.split("-").map(Number);
+   return new Date(Date.UTC(year, number - 1 + count, 1)).toISOString().slice(0, 7);
+ }
+diff --git a/src/components/desk/profitGrid.ts b/src/components/desk/profitGrid.ts
+new file mode 100644
+index 0000000..ffcb094
+--- /dev/null
++++ b/src/components/desk/profitGrid.ts
+@@ -0,0 +1,36 @@
++import type { MonthProfit } from "@/api/types";
++import { yearFrom } from "./positionGrid";
++
++export interface ProfitLine {
++  instrument: string;
++  currency: string;
++  /** Of every month with a price, those after the year shown included */
++  total: number;
++  /** One for each month shown; undefined where nothing was traded */
++  months: (MonthProfit | undefined)[];
++  /** Months after the year shown, together; null if there are some but none has a price */
++  later: number | null;
++}
++
++/** Add up what has a price. */
++export function sum(months: MonthProfit[]): number {
++  return months.reduce((total, { profit }) => total + (profit ?? 0), 0);
++}
++
++/** Lay the profits out like the position above them: a line for each product, and a year of months across. */
++export function profitGrid(profits: MonthProfit[], thisMonth: string): { months: string[]; lines: ProfitLine[] } {
++  const first = profits.reduce((earliest, { month }) => (month < earliest ? month : earliest), thisMonth);
++  const months = yearFrom(first);
++  const lines = [...new Set(profits.map((each) => each.instrument))].map((instrument) => {
++    const own = profits.filter((each) => each.instrument === instrument);
++    const later = own.filter(({ month }) => month > months[months.length - 1]);
++    return {
++      instrument,
++      currency: own[0].currency,
++      total: sum(own),
++      months: months.map((month) => own.find((each) => each.month === month)),
++      later: later.length > 0 && later.every(({ profit }) => profit === null) ? null : sum(later),
++    };
++  });
++  return { months, lines };
++}
+diff --git a/src/components/settings/MonthPriceForm.tsx b/src/components/settings/MonthPriceForm.tsx
+new file mode 100644
+index 0000000..31cb20d
+--- /dev/null
++++ b/src/components/settings/MonthPriceForm.tsx
+@@ -0,0 +1,79 @@
++import { useRef, useState } from "react";
++import { describeError } from "@/api/client";
++import { useSetMonthPrice } from "@/api/hooks";
++import { monthAfter } from "@/components/desk/positionGrid";
++import Notice from "@/components/shared/Notice";
++import { inputClass, primaryButton, secondaryButton } from "@/components/shared/styles";
++import { cn, formatMonth } from "@/lib/utils";
++
++interface MonthPriceFormProps {
++  products: string[];
++  onClose: () => void;
++}
++
++/** Set prices one month after another: once one is saved, the form moves on to the next month. */
++export default function MonthPriceForm({ products, onClose }: MonthPriceFormProps) {
++  const setPrice = useSetMonthPrice();
++  const [name, setName] = useState(products[0] ?? "");
++  const [month, setMonth] = useState(() => monthAfter(new Date().toISOString().slice(0, 7), 1));
++  const [text, setText] = useState("");
++  const [said, setSaid] = useState("");
++  const priceInput = useRef<HTMLInputElement>(null);
++  const value = Number(text);
++  const isMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
++  const isValid = isMonth && text.trim() !== "" && Number.isFinite(value) && value > 0;
++
++  function handleSubmit(e: React.FormEvent) {
++    e.preventDefault();
++    setSaid("");
++    setPrice.mutate(
++      { name, month, value },
++      {
++        onSuccess: () => {
++          setSaid(`${name} for ${formatMonth(month)} is now ${value}.`);
++          setMonth(monthAfter(month, 1));
++          setText("");
++          priceInput.current?.focus();
++        },
++      },
++    );
++  }
++
++  return (
++    <form onSubmit={handleSubmit} aria-label="Set a month's price" className="space-y-3 rounded-lg border border-blue-600 bg-white p-4">
++      <fieldset disabled={setPrice.isPending} className="flex flex-wrap items-end gap-3">
++        <label className="text-xs font-medium text-slate-600">
++          Product
++          <select value={name} onChange={(e) => setName(e.target.value)} className={cn(inputClass, "w-64")}>
++            {products.map((product) => (
++              <option key={product}>{product}</option>
++            ))}
++          </select>
++        </label>
++        <label className="text-xs font-medium text-slate-600">
++          Month (such as 2027-01)
++          <input type="text" value={month} onChange={(e) => setMonth(e.target.value.trim())} className={inputClass} />
++        </label>
++        <label className="text-xs font-medium text-slate-600">
++          Price
++          <input
++            ref={priceInput}
++            type="text"
++            inputMode="decimal"
++            value={text}
++            onChange={(e) => setText(e.target.value)}
++            className={inputClass}
++          />
++        </label>
++        <button type="submit" disabled={!isValid} className={primaryButton}>
++          {setPrice.isPending ? "Saving..." : "Save"}
++        </button>
++        <button type="button" onClick={onClose} className={secondaryButton}>
++          Close
++        </button>
++      </fieldset>
++      {said && <Notice tone="success">{said}</Notice>}
++      {setPrice.error && <Notice tone="error">Not changed: {describeError(setPrice.error)}</Notice>}
++    </form>
++  );
++}
+diff --git a/src/components/settings/MonthPrices.tsx b/src/components/settings/MonthPrices.tsx
+new file mode 100644
+index 0000000..67e16cb
+--- /dev/null
++++ b/src/components/settings/MonthPrices.tsx
+@@ -0,0 +1,68 @@
++import { useState } from "react";
++import { describeError } from "@/api/client";
++import { useSetMonthPrice } from "@/api/hooks";
++import type { MonthPrice } from "@/api/types";
++import Notice from "@/components/shared/Notice";
++import { secondaryButton } from "@/components/shared/styles";
++import { formatMonth } from "@/lib/utils";
++import MonthPriceForm from "./MonthPriceForm";
++import SettingsTable from "./SettingsTable";
++
++interface MonthPricesProps {
++  prices: MonthPrice[];
++  products: string[];
++  canChange: boolean;
++}
++
++/** Prices for one delivery month, which value the desk's trades. */
++export default function MonthPrices({ prices, products, canChange }: MonthPricesProps) {
++  const [isAdding, setAdding] = useState(false);
++  const remove = useSetMonthPrice();
++
++  return (
++    <section aria-labelledby="month-prices" className="space-y-3">
++      <div className="flex flex-wrap items-center justify-between gap-3">
++        <h3 id="month-prices" className="font-semibold">
++          Prices by month
++        </h3>
++        {canChange && !isAdding && (
++          <button onClick={() => setAdding(true)} className={secondaryButton}>
++            Set a month&apos;s price
++          </button>
++        )}
++      </div>
++      <p className="text-sm text-slate-600">
++        For the traders&apos; profit and loss. A month without one uses the reference price above. Credit always uses the
++        reference price.
++      </p>
++      {isAdding && <MonthPriceForm products={products} onClose={() => setAdding(false)} />}
++      {remove.error && <Notice tone="error">Not removed: {describeError(remove.error)}</Notice>}
++      {prices.length > 0 && (
++        <SettingsTable
++          columns={["Product", "Month", "Price", "Set by", "When", ...(canChange ? [""] : [])]}
++          rows={prices.map((price) => [
++            price.name,
++            formatMonth(price.month),
++            <span className="font-semibold text-slate-900 tabular-nums">
++              {price.value} {price.unit}
++            </span>,
++            price.set_by,
++            new Date(price.updated_at).toLocaleString(),
++            ...(canChange
++              ? [
++                  <button
++                    onClick={() => remove.mutate({ name: price.name, month: price.month, value: null })}
++                    disabled={remove.isPending}
++                    aria-label={`Remove ${price.name} ${formatMonth(price.month)}`}
++                    className={secondaryButton}
++                  >
++                    Remove
++                  </button>,
++                ]
++              : []),
++          ])}
++        />
++      )}
++    </section>
++  );
++}
+diff --git a/src/components/settings/PricesSection.tsx b/src/components/settings/PricesSection.tsx
+index 414af31..8f1884a 100644
+--- a/src/components/settings/PricesSection.tsx
++++ b/src/components/settings/PricesSection.tsx
+@@ -6,6 +6,7 @@ import Notice from "@/components/shared/Notice";
+ import { secondaryButton } from "@/components/shared/styles";
+ import ChangeRateForm from "./ChangeRateForm";
+ import Loaded from "./Loaded";
++import MonthPrices from "./MonthPrices";
+ import SettingsTable from "./SettingsTable";
+ 
+ const DAY = 24 * 60 * 60 * 1000;
+@@ -66,7 +67,7 @@ export default function PricesSection() {
+ 
+   return (
+     <Loaded query={settings}>
+-      {({ reference_prices, fx_rates }) => (
++      {({ reference_prices, month_prices, fx_rates }) => (
+         <>
+           {said && <Notice tone="success">{said}</Notice>}
+           {editing && (
+@@ -84,6 +85,7 @@ export default function PricesSection() {
+             />
+           )}
+           <SettingsTable columns={["Product", "Reference price", "Set by", "When", ...last]} rows={lines("prices", reference_prices)} />
++          <MonthPrices prices={month_prices} products={reference_prices.map((rate) => rate.name)} canChange={canChange} />
+           <h3 className="font-semibold">Exchange rates</h3>
+           {fx_rates.length > 0 ? (
+             <SettingsTable columns={["Currencies", "Rate", "Set by", "When", ...last]} rows={lines("fx-rates", fx_rates)} />
+diff --git a/src/index.css b/src/index.css
+index 4acf010..f44be95 100644
+--- a/src/index.css
++++ b/src/index.css
+@@ -48,6 +48,7 @@
+   --color-green-200: #245a3a;
+   --color-green-500: #4fb97a;
+   --color-green-600: #7fd6a0;
++  --color-green-700: #7fd6a0;
+   --color-green-800: #a6e9bf;
+ }
+ 
+diff --git a/src/pages/DeskPage.tsx b/src/pages/DeskPage.tsx
+index 56b3959..f992b67 100644
+--- a/src/pages/DeskPage.tsx
++++ b/src/pages/DeskPage.tsx
+@@ -16,6 +16,7 @@ import DeskLimits from "@/components/desk/DeskLimits";
+ import DeskList from "@/components/desk/DeskList";
+ import DeskPanel from "@/components/desk/DeskPanel";
+ import DeskPosition from "@/components/desk/DeskPosition";
++import DeskProfit from "@/components/desk/DeskProfit";
+ import { deskRows } from "@/components/desk/deskRows";
+ import OrderTicket from "@/components/orders/OrderTicket";
+ import Notice from "@/components/shared/Notice";
+@@ -103,6 +104,7 @@ export default function DeskPage() {
+       </div>
+ 
+       {!entersOnly && <DeskPosition />}
++      {(may("execute_trade") || may("view_financials")) && <DeskProfit />}
+       {!entersOnly && <DeskLimits />}
+ 
+       {!isTrader(entitlements) && (
