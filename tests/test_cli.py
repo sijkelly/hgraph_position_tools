@@ -36,3 +36,21 @@ def test_risk_options_that_do_not_go_together_are_refused(extra, capsys):
     with pytest.raises(SystemExit):
         main(["--deals", "d", *extra])
     assert "--risk" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "settings,problem",
+    [
+        ({}, "could send false messages"),
+        ({"KAFKA_SECURITY_PROTOCOL": "SSL", "KAFKA_SSL_CERTFILE": "/secrets/a.pem"}, "needs KAFKA_SSL_KEYFILE"),
+    ],
+)
+def test_it_does_not_start_with_a_broker_that_anybody_could_write_to(tmp_path, monkeypatch, capsys, settings, problem):
+    for name in ("LOCAL_DEMO", "KAFKA_SECURITY_PROTOCOL", "KAFKA_SASL_USERNAME", "KAFKA_SASL_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    deals = str(tmp_path / "deals.jsonl")
+    assert main(["--deals", deals, "--serve", "0", "--kafka", "broker.example:9092", "--topic", "deals"]) == 1
+    told = capsys.readouterr().err
+    assert problem in told and "/secrets" not in told

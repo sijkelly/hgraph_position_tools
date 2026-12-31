@@ -131,7 +131,11 @@ been processed yet, and the ETRM may refuse them.
 - After a restart it reads the topic from its start and skips what it holds, so nothing is missed that the topic still
   has. The first time, the topic must hold the whole book, or the deals file must start with it.
 - If deals stop arriving, the screen says so and keeps showing the last figures.
-- It takes no broker sign-in or encryption yet, so the broker must be on a private network.
+- A broker on another computer is only used with sign-in and encryption, because every deal that arrives is believed. Set
+  `KAFKA_SECURITY_PROTOCOL=SASL_SSL` with `KAFKA_SASL_MECHANISM`, `KAFKA_SASL_USERNAME` and `KAFKA_SASL_PASSWORD`, or
+  `SSL` with `KAFKA_SSL_CERTFILE` and `KAFKA_SSL_KEYFILE`; and `KAFKA_SSL_CAFILE` if the broker's certificate is from the
+  company's own authority. The [platform's guide](https://github.com/sijkelly/hgraph_platform_tools/blob/main/docs/kafka.md)
+  says more, and what to ask the customer's Kafka team for.
 - Only one copy may write to a deals file.
 
 ## Not covered yet
