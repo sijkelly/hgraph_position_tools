@@ -71,38 +71,29 @@ def read_limits(data: Any, lots: Mapping[str, Lot]) -> tuple[Limit, ...]:
     """:raises ValueError: If any of it is wrong.  It says which by number, as whoever reads it may not see them all."""
     if not isinstance(data, list):
         raise ValueError("Limits must be a list")
-    limits: list[Limit] = []
+    limits: dict[tuple[str, str], Limit] = {}
     for at, entry in enumerate(data, 1):
         try:
             limit = _read_limit(entry, lots)
-            if any((each.trader, each.underlying) == (limit.trader, limit.underlying) for each in limits):
+            if (limit.trader, limit.underlying) in limits:
                 raise ValueError("There is one for the same trader and underlying before it")
         except ValueError as exc:
             raise ValueError(f"Limit {at} is wrong. {exc}") from None
-        limits.append(limit)
-    return tuple(limits)
+        limits[limit.trader, limit.underlying] = limit
+    return tuple(limits.values())
 
 
-@dataclass(frozen=True)
-class _Part:
-    trader: str
-    underlying: str
-    month: str
-    unit: str
-    delta: float
-
-
-def _line(limit: Limit, in_month: str, parts: Sequence[_Part], lot: Lot | None) -> dict[str, Any]:
+def _line(limit: Limit, in_month: str, by_unit: Mapping[str, float], lot: Lot | None) -> dict[str, Any]:
     allowed = limit.months.get(in_month, limit.each_month)
     line: dict[str, Any] = {"who": limit.trader or "Whole book", "underlying": limit.underlying}
     line |= {"month": in_month, "why": ""}
     in_lots = lot is not None and lot.unit == limit.unit
     size = lot.size if lot is not None and in_lots else 1
     line |= {"limit": allowed / size, "unit": _LOTS if in_lots else limit.unit}
-    if others := sorted({part.unit for part in parts} - {limit.unit}):
+    if others := sorted(by_unit.keys() - {limit.unit}):
         why = f"The ETRM sent delta in {', '.join(others)}, but the limit is in {limit.unit}"
         return {**line, "delta": None, "percent": None, "status": "Cannot compare", "why": why}
-    delta = sum(part.delta for part in parts)
+    delta = by_unit[limit.unit]
     used = abs(delta) / allowed
     status = "Reached" if used >= 1 else "Close" if used >= CLOSE else "Within"
     # Rounded down, so that 100% always means reached
@@ -118,14 +109,18 @@ def check_limits(
     lots: Mapping[str, Lot],
     day: date,
     access: Access,
+    within: bool = False,
 ) -> dict[str, Any]:
     """Return the limits a person may see as plain values, the most urgent first.  Months that are over are left out.
 
     :param deals: All of them, whoever asks, and the same for ``left_out`` and ``risks``.
+    :param within: Whether to return those that are not close too.  There can be thousands, so they are only counted.
     """
     everything = access.traders is None
     this_month = months_from(day)[0]
-    parts: list[_Part] = []
+    # By trader, or empty for the whole book, then underlying, month and unit, so that no limit looks through every deal
+    deltas: dict[tuple[str, str], dict[str, dict[str, float]]] = {}
+    held: set[tuple[str, str]] = set()  # Which traders have a delta of which underlyings
     waiting: Counter[str] = Counter()
     times = []
     for deal in deals:
@@ -140,15 +135,15 @@ def check_limits(
         times.append(risk.as_of)
         for each in risk.figures:
             if each.month >= this_month:
-                parts.append(_Part(deal.trader, each.underlying, each.month, risk.unit, each.values["delta"]))
+                held.add((deal.trader, each.underlying))
+                for who in {"", deal.trader}:
+                    by_unit = deltas.setdefault((who, each.underlying), {}).setdefault(each.month, {})
+                    by_unit[risk.unit] = by_unit.get(risk.unit, 0.0) + each.values["delta"]
 
     seen = [limit for limit in limits if everything or limit.trader in (access.traders or ())]
     lines = []
     for limit in seen:
-        by_month: dict[str, list[_Part]] = {}
-        for part in parts:
-            if part.underlying == limit.underlying and limit.trader in ("", part.trader):
-                by_month.setdefault(part.month, []).append(part)
+        by_month = deltas.get((limit.trader, limit.underlying), {})
         lines += [_line(limit, each, found, lots.get(limit.underlying)) for each, found in by_month.items()]
     lines.sort(key=lambda line: (_ORDER.index(line["status"]), -(line["percent"] or 0), line["month"], line["who"]))
 
@@ -156,9 +151,7 @@ def check_limits(
     # Nobody can say whose these are, so they may count towards any limit
     unplaced = len(left_out) + sum(reference not in known for reference in risks)
     limited = {(limit.trader, limit.underlying) for limit in limits}
-    no_limit = {
-        part.underlying for part in parts if not {("", part.underlying), (part.trader, part.underlying)} & limited
-    }
+    no_limit = {name for trader, name in held if not {("", name), (trader, name)} & limited}
     traders = {deal.trader for deal in deals}
     notes = [f"No limit is set for {', '.join(sorted(no_limit))}"] if no_limit else []
     notes += [
@@ -166,7 +159,8 @@ def check_limits(
         for name in sorted({limit.trader for limit in seen} - traders - {""})
     ]
     return {
-        "lines": lines,
+        "lines": lines if within else [line for line in lines if line["status"] != "Within"],
+        "within": sum(line["status"] == "Within" for line in lines),
         "missing": unplaced + sum(waiting.values()),
         "notes": notes,
         "as_of": min(times).isoformat() if times else "",

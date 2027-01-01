@@ -1,8 +1,10 @@
+import json
+from datetime import date
 from pathlib import Path
 
 import pytest
 
-from hgraph_position.cli import main
+from hgraph_position.cli import figures, main
 
 EXAMPLES = Path(__file__).parents[1] / "examples"
 
@@ -54,3 +56,38 @@ def test_it_does_not_start_with_a_broker_that_anybody_could_write_to(tmp_path, m
     assert main(["--deals", deals, "--serve", "0", "--kafka", "broker.example:9092", "--topic", "deals"]) == 1
     told = capsys.readouterr().err
     assert problem in told and "/secrets" not in told
+
+
+def _deal(reference, version=1):
+    return json.dumps(
+        {
+            "action": "new",
+            "reference": reference,
+            "version": version,
+            "buySell": "Buy",
+            "index": "GAS",
+            "contractMonth": "2027-01",
+            "totalQuantity": version * 10,
+            "totalQuantityUnit": "MMBTU",
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "then,total,left_out",
+    [
+        (f"{_deal('A')}\n{_deal('B')}\n", 20, []),  # one more
+        (f"{_deal('A')}\n{_deal('A', 2)}", 20, []),  # a change, with no end to its line yet
+        (f"{_deal('B', 3)}\n{_deal('C')}\n{_deal('D')}\n", 50, []),  # another file, and longer
+        (f"{_deal('B')}\n", 10, []),
+        (f"{_deal('A')}\n{{\n", 10, ["Line 2"]),
+        ("", None, []),
+    ],
+)
+def test_a_file_that_grows_or_is_replaced_is_read_right(tmp_path, then, total, left_out):
+    file = tmp_path / "deals.jsonl"
+    for content in (f"{_deal('A')}\n", then, then + "\n" if then else "\n\n"):
+        file.write_text(content)
+        shown = figures(file, None, date(2026, 12, 31))
+    assert [line["total"]["amount"] for line in shown["position"]["lines"]] == ([] if total is None else [total])
+    assert [each["reference"] for each in shown["left_out"]] == left_out

@@ -9,7 +9,7 @@ named, never taken as nothing.
 from dataclasses import dataclass
 from datetime import date
 from types import MappingProxyType
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 from hgraph_position.deals import Deal
 from hgraph_position.lots import Lot
@@ -59,8 +59,7 @@ class Layout:
     show: str = "Position"
 
 
-@dataclass(frozen=True)
-class _Part:
+class _Part(NamedTuple):
     """What one deal adds in one month.
 
     :param underlying: Empty for money.
