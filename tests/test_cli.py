@@ -22,6 +22,12 @@ def test_a_missing_file_is_said_plainly(capsys, tmp_path):
     assert "Could not read the files" in capsys.readouterr().err
 
 
+def test_limits_need_delta(capsys):
+    with pytest.raises(SystemExit):
+        main(["--deals", "d", "--limits", "l", "--serve", "0"])
+    assert "--limits needs the delta" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "extra",
     [["--risk", "r"], ["--risk-topic", "r", "--serve", "0"], ["--risk", "r", "--risk-topic", "r", "--serve", "0"]],

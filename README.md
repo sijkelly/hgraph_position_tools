@@ -14,7 +14,7 @@ few seconds, or receives both from Kafka.
 ```bash
 uv sync --python 3.12 --extra dev
 uv run --no-sync hgraph-position --deals examples/deals.jsonl --lots examples/lots.json \
-  --risk examples/risk.jsonl --serve 8020
+  --risk examples/risk.jsonl --limits examples/limits.json --serve 8020
 ```
 
 - **Deals** are the messages the order management system sends to a customer's ETRM, one a line. `docs/etrm.md` in
@@ -94,6 +94,25 @@ them up.** It needs one JSON message for each deal, futures and swaps too, after
   topic, so it must hold the latest message of every deal: use the reference as the key and let Kafka compact it.
 - `examples/risk.jsonl` is made up.
 
+## Limits on delta
+
+`--limits limits.json` says how far delta may go, either way, in any one month. Every page then shows which limits are
+close (from 80%) or reached. It stops nobody from trading.
+
+```json
+[
+  {"underlying": "NG_NYMEX", "unit": "lots", "each_month": 50, "months": {"2027-02": 30}},
+  {"trader": "TRADER ONE", "underlying": "NG_NYMEX", "unit": "MMBTU", "each_month": 200000}
+]
+```
+
+- A limit is on one trader, by the name on the deals, or on the whole book if it names none. `months` gives the months
+  that differ. `unit` is the one the ETRM sends delta in, or `lots` if the lots file has the underlying.
+- Whoever sees only some traders is shown the limits of those traders, not those of the whole book.
+- Deals without a delta are counted beside the limits, since a limit may then be closer than it looks. An underlying with
+  no limit is named.
+- The file is read each time, so a change works at once. If any of it is wrong, the screen says so and shows no figures.
+
 ## Receiving deals live
 
 ```bash
@@ -121,7 +140,7 @@ been processed yet, and the ETRM may refuse them.
 
 ## Not covered yet
 
-- Other figures, such as rho or today's profit alone, and limits on any of them
+- Other figures, such as rho or today's profit alone, and limits on anything but delta
 - Months that are over, also in the profit
 - Options in the position: named as left out
 - Peak and off-peak power over more than one month: named as left out
@@ -130,5 +149,5 @@ been processed yet, and the ETRM may refuse them.
 
 | Folder | What |
 |---|---|
-| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `sign_in.py` signs people in, `access.py` says whose deals they see, `page_store.py` keeps their pages, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
+| `hgraph_position/` | `deals.py` reads deals, `lots.py` reads lot sizes, `risk.py` reads the ETRM's risk and profit, `fields.py` helps them, `limits.py` compares delta with the limits, `pivot.py` adds everything up as it is arranged, `grid.py` names what is missing, `server.py` and `screen/` show them, `sign_in.py` signs people in, `access.py` says whose deals they see, `page_store.py` keeps their pages, `feed.py` receives deals, `journal.py` keeps them, `cli.py` starts it |
 | `history/` | The two pull requests this began as, whole, with the order management system's profit screens |

@@ -4,9 +4,9 @@ The trader's position tool. `README.md` says what it does and what is missing.
 
 - It is a product of its own: never import from `hgraph_oms` or `hgraph_api`. Deals come in as messages.
 - No ETRM and no AI vendor is hard-wired. Say "the ETRM", never a product's name.
-- Rules live in pure functions. `cli.py` is the only module that reads deals, lot sizes and risk from files,
+- Rules live in pure functions. `cli.py` is the only module that reads deals, lot sizes, risk and limits from files,
   `journal.py` the only one that writes deals, and `page_store.py` the only one that keeps people's pages.
-- The screen only draws: every sum is in `pivot.py`, with tests. It sets names as text, never as HTML.
+- The screen only draws: every sum is in `pivot.py` or `limits.py`, with tests. It sets names as text, never as HTML.
 - The tool does no pricing. The ETRM sends the risk and profit of each deal, and the tool adds it up.
 - Never guess: what cannot be counted or valued is named, with the reason, and is never shown as zero.
 - Nothing is answered without the company's sign-in, except to the same computer. `tests/test_closed_by_default.py`

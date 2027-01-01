@@ -17,6 +17,7 @@ from hgraph_position.deals import Deal, LeftOut, read_deals
 from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grid
 from hgraph_position.journal import Journal
+from hgraph_position.limits import check_limits, read_limits
 from hgraph_position.lots import Lot, read_lots
 from hgraph_position.page_store import PageStore
 from hgraph_position.pivot import read_layout
@@ -64,6 +65,7 @@ def figures(
     book_field: str = "",
     risks: Mapping[str, Risk] = MappingProxyType({}),
     access: Access = EVERYTHING,
+    limits_file: Path | None = None,
 ) -> dict[str, Any]:
     """Read the files again and return what the screen shows.
 
@@ -71,13 +73,19 @@ def figures(
     :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.
     :param risks: The latest risk of each deal, by its reference.
     :param access: Whose deals to count.
+    :param limits_file: The limits on delta.  Without it, none are shown.
     """
     layout = read_layout(asked)
     deals, left_out, cancelled, lots = _read(deals_file, lots_file, book_field)
     seen, unread, seen_risks, warnings = seen_by(access, deals, left_out, risks, cancelled)
-    shown = grid(seen, unread, lots, day or date.today(), layout, seen_risks, cancelled)
+    day = day or date.today()
+    shown = grid(seen, unread, lots, day, layout, seen_risks, cancelled)
+    limits = None
+    if limits_file:
+        read = read_limits(json.loads(limits_file.read_text("utf-8")), lots)
+        limits = check_limits(read, deals, left_out, risks, cancelled, lots, day, access)
     sees = "" if access.traders is None else ", ".join(sorted(access.traders))
-    return {**shown, "sees": sees, "warning": ". ".join(warnings)}
+    return {**shown, "sees": sees, "warning": ". ".join(warnings), "limits": limits}
 
 
 def _access(people: Path | None, user_id: str | None) -> Access:
@@ -137,7 +145,16 @@ def _serve(options: argparse.Namespace) -> int:
         # Before anything is read, so that they are never too hopeful
         warnings = [feed.warning for feed in feeds if feed.warning]
         risks = read_risks(options.risk) if options.risk else received
-        found = figures(options.deals, options.lots, options.as_of, asked, options.book_field, risks.latest(), access)
+        found = figures(
+            options.deals,
+            options.lots,
+            options.as_of,
+            asked,
+            options.book_field,
+            risks.latest(),
+            access,
+            options.limits,
+        )
         if found["warning"]:
             warnings.append(found["warning"])
         if risks.unread:
@@ -185,6 +202,9 @@ def main(arguments: Sequence[str] | None = None) -> int:
     risk = parser.add_mutually_exclusive_group()
     risk.add_argument("--risk", type=Path, help="The ETRM's risk and profit of each deal, one JSON message a line")
     risk.add_argument("--risk-topic", help="The Kafka topic that they arrive on instead")
+    parser.add_argument(
+        "--limits", type=Path, help="JSON file of how far delta may go in a month, to warn when it is close"
+    )
     options = parser.parse_args(arguments)
     if bool(options.kafka) != bool(options.topic) or (options.kafka and options.serve is None):
         parser.error("--kafka, --topic and --serve go together")
@@ -196,6 +216,8 @@ def main(arguments: Sequence[str] | None = None) -> int:
         parser.error("--listen needs --public-url: without sign-in, only this computer may be answered")
     if options.risk and options.serve is None:
         parser.error("--risk is only shown with --serve")
+    if options.limits and not (options.risk or options.risk_topic):
+        parser.error("--limits needs the delta that the ETRM sends: --risk or --risk-topic")
     if options.risk_topic and not options.kafka:
         parser.error("--risk-topic needs --kafka")
     if options.serve is not None:
