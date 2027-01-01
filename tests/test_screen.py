@@ -85,6 +85,7 @@ def test_limits_that_are_close_or_reached_stand_out_on_every_page(page):
     expect(within).to_be_hidden()
     limits.get_by_text("within the limit, as far as is known").click()
     expect(within).to_be_visible()
+    expect(within.get_by_role("row")).to_have_count(5)  # with the names of the columns
 
 
 def test_without_a_limits_file_nothing_is_said_of_limits(page, book_files):

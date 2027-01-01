@@ -14,7 +14,7 @@ from typing import Any, Iterable, Mapping
 
 from hgraph_position.fields import month, number, text
 
-__all__ = ("Deal", "Delivery", "LeftOut", "read_deal", "read_deals")
+__all__ = ("Deal", "Deals", "Delivery", "LeftOut", "read_deal", "read_deals")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -164,19 +164,29 @@ def read_deal(message: Mapping[str, Any], book_field: str = "") -> Deal:
     )
 
 
-def read_deals(
-    lines: Iterable[str], book_field: str = ""
-) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
-    """Read one message a line, and return each deal as it now stands, what is left out, and which are cancelled.
+class Deals:
+    """Each deal as it now stands.  Messages can be added as they arrive, so that none is read twice.
 
     The latest version of a deal counts, whatever order they come in, and a cancelled deal does not.  Where the latest
     cannot be read the deal is left out: an earlier version is known to be wrong.
+
+    :param book_field: See :func:`read_deal`.
     """
-    latest: dict[str, Deal | LeftOut] = {}
-    for at, line in enumerate(lines, start=1):
-        if not line.strip():
-            continue
-        reference, version = f"Line {at}", 0
+
+    def __init__(self, book_field: str = "") -> None:
+        self._book_field = book_field
+        self._latest: dict[str, Deal | LeftOut] = {}
+        self._lines = 0
+
+    def add(self, lines: Iterable[str]) -> None:
+        """Read one message a line."""
+        for line in lines:
+            self._lines += 1
+            if line.strip():
+                self._add(line)
+
+    def _add(self, line: str) -> None:
+        reference, version = f"Line {self._lines}", 0
         found: Deal | LeftOut
         try:
             message = json.loads(line)
@@ -184,16 +194,28 @@ def read_deals(
                 raise ValueError("It is not a deal")
             reference = text(message, "reference")
             version = int(number(message, "version"))
-            found = read_deal(message, book_field)
+            found = read_deal(message, self._book_field)
         except json.JSONDecodeError:
             found = LeftOut(reference=reference, version=version, reason="It is not JSON")
         except (ValueError, AttributeError, TypeError) as exc:
             found = LeftOut(reference=reference, version=version, reason=str(exc))
-        if reference not in latest or latest[reference].version <= version:
-            latest[reference] = found
-    deals = [found for found in latest.values() if isinstance(found, Deal)]
-    return (
-        tuple(deal for deal in deals if not deal.cancelled),
-        tuple(found for found in latest.values() if isinstance(found, LeftOut)),
-        frozenset(deal.reference for deal in deals if deal.cancelled),
-    )
+        if reference not in self._latest or self._latest[reference].version <= version:
+            self._latest[reference] = found
+
+    def now(self) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
+        """Return the open deals, what is left out, and the references of those that are cancelled."""
+        deals = [found for found in self._latest.values() if isinstance(found, Deal)]
+        return (
+            tuple(deal for deal in deals if not deal.cancelled),
+            tuple(found for found in self._latest.values() if isinstance(found, LeftOut)),
+            frozenset(deal.reference for deal in deals if deal.cancelled),
+        )
+
+
+def read_deals(
+    lines: Iterable[str], book_field: str = ""
+) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
+    """Read one message a line.  See :class:`Deals`."""
+    deals = Deals(book_field)
+    deals.add(lines)
+    return deals.now()

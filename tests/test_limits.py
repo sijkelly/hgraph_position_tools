@@ -42,7 +42,7 @@ def _book(*entries):
 
 def _check(limits, *entries, access=EVERYTHING, left_out=(), lots=LOTS):
     deals, risks = _book(*entries)
-    return check_limits(limits, deals, left_out, risks, frozenset(), lots, DAY, access)
+    return check_limits(limits, deals, left_out, risks, frozenset(), lots, DAY, access, within=True)
 
 
 @pytest.mark.parametrize(
@@ -139,3 +139,9 @@ GOOD = {"underlying": "GAS", "unit": "MMBTU", "each_month": 5}
 def test_a_wrong_limit_is_refused(data, problem):
     with pytest.raises(ValueError, match=problem):
         read_limits(data, LOTS)
+
+
+def test_limits_that_are_not_close_are_only_counted_unless_asked_for():
+    deals, risks = _book(("Ann", "GAS", "2027-01", "MMBTU", 1), ("Ann", "GAS", "2027-02", "MMBTU", 90_000))
+    shown = check_limits([WHOLE], deals, [], risks, frozenset(), LOTS, DAY, EVERYTHING)
+    assert ([line["month"] for line in shown["lines"]], shown["within"]) == (["2027-02"], 1)

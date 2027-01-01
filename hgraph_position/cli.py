@@ -6,6 +6,7 @@ Prints the position of a file of deals, or shows it in a browser with ``--serve`
 import argparse
 import json
 import sys
+import threading
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -13,7 +14,7 @@ from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
 from hgraph_position.access import EVERYTHING, Access, NoAccess, read_people, seen_by
-from hgraph_position.deals import Deal, LeftOut, read_deals
+from hgraph_position.deals import Deal, Deals, LeftOut
 from hgraph_position.feed import Feed, kafka_topic
 from hgraph_position.grid import grid
 from hgraph_position.journal import Journal
@@ -27,21 +28,49 @@ from hgraph_position.server import make_server
 __all__ = ("figures", "main", "read_risks")
 
 
+# People ask at the same time.  One reads a file that has changed, and the others wait for it
+_reading = threading.Lock()
+
+
 def _read(
     deals: Path, lots: Path | None, book_field: str
 ) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str], dict[str, Lot]]:
     found = deals.stat()
     sizes = read_lots(json.loads(lots.read_text("utf-8"))) if lots else {}
-    return *_read_deals(deals, found.st_mtime_ns, found.st_size, book_field), sizes
+    with _reading:
+        return *_read_deals(deals, found.st_mtime_ns, found.st_size, book_field), sizes
+
+
+@lru_cache(maxsize=1)
+def _deals_file(_path: Path, book_field: str) -> "_DealsFile":
+    return _DealsFile(book_field)
 
 
 @lru_cache(maxsize=1)
 def _read_deals(
     path: Path, _changed_at: int, _size: int, book_field: str
 ) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
-    """Read the file only when it has changed, since it grows with every deal."""
-    # Not splitlines, which also splits at characters that a name may hold
-    return read_deals(path.read_text("utf-8", errors="replace").split("\n"), book_field)
+    """Read the file only when it has changed."""
+    return _deals_file(path, book_field).read(path.read_bytes())
+
+
+class _DealsFile:
+    """Reads only what was added to a file since the last time, as it grows with every deal."""
+
+    def __init__(self, book_field: str) -> None:
+        self._book_field = book_field
+        self._deals = Deals(book_field)
+        self._data = b""
+
+    def read(self, data: bytes) -> tuple[tuple[Deal, ...], tuple[LeftOut, ...], frozenset[str]]:
+        # Otherwise it was replaced, or its last line may have been only half written
+        if not (self._data.endswith(b"\n") and data.startswith(self._data)):
+            self._deals, self._data = Deals(self._book_field), b""
+        # Not splitlines, which also splits at characters that a name may hold
+        lines = data[len(self._data) :].decode("utf-8", errors="replace").split("\n")
+        self._deals.add(lines[:-1] if lines[-1] == "" else lines)
+        self._data = data
+        return self._deals.now()
 
 
 @lru_cache(maxsize=1)
@@ -54,7 +83,8 @@ def _read_risks(path: Path, _changed_at: int, _size: int) -> Risks:
 def read_risks(path: Path) -> Risks:
     """Read a file of risk messages, one a line, if it has changed."""
     found = path.stat()
-    return _read_risks(path, found.st_mtime_ns, found.st_size)
+    with _reading:
+        return _read_risks(path, found.st_mtime_ns, found.st_size)
 
 
 def figures(
@@ -70,7 +100,8 @@ def figures(
     """Read the files again and return what the screen shows.
 
     :param day: Today if it is not given.
-    :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.
+    :param asked: How the trader has arranged the position: see :func:`hgraph_position.pivot.read_layout`.  With
+        ``within``, the limits that are not close are listed too.
     :param risks: The latest risk of each deal, by its reference.
     :param access: Whose deals to count.
     :param limits_file: The limits on delta.  Without it, none are shown.
@@ -83,7 +114,7 @@ def figures(
     limits = None
     if limits_file:
         read = read_limits(json.loads(limits_file.read_text("utf-8")), lots)
-        limits = check_limits(read, deals, left_out, risks, cancelled, lots, day, access)
+        limits = check_limits(read, deals, left_out, risks, cancelled, lots, day, access, "within" in asked)
     sees = "" if access.traders is None else ", ".join(sorted(access.traders))
     return {**shown, "sees": sees, "warning": ". ".join(warnings), "limits": limits}
 

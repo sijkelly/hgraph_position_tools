@@ -24,22 +24,28 @@ function fill(table, lines) {
   table.replaceChildren(make("thead", {}, head), make("tbody", {}, ...lines.map(row)));
 }
 
+// Those within their limit are only sent when somebody opens the list, since there can be thousands
+export const asksWithin = () => find("limits-within").open;
+
+export function onOpen(callback) {
+  find("limits-within").addEventListener("toggle", () => asksWithin() && callback());
+}
+
 export function showLimits(limits) {
   find("limits").hidden = !limits;
   if (!limits) return;
-  const { lines, missing, notes, as_of } = limits;
+  const { lines, within, missing, notes, as_of } = limits;
   const urgent = lines.filter(({ status }) => status !== "Within");
-  const within = lines.filter(({ status }) => status === "Within");
   find("limits-urgent").parentElement.hidden = urgent.length === 0;
   fill(find("limits-urgent"), urgent);
-  find("limits-within").hidden = within.length === 0;
+  find("limits-within").hidden = within === 0;
   find("limits-within").querySelector("summary").textContent =
-    `${within.length} within the limit${missing ? ", as far as is known" : ""}`;
-  fill(find("limits-within").querySelector("table"), within);
+    `${within} within the limit${missing ? ", as far as is known" : ""}`;
+  fill(find("limits-within").querySelector("table"), lines.filter(({ status }) => status === "Within"));
   find("limits-missing").hidden = missing === 0;
   find("limits-missing").textContent =
     `Deals missing from these: ${missing}. A limit may be closer than it looks.`;
   const age = as_of ? [`The oldest delta is from ${new Date(as_of).toLocaleString("en-GB")}`] : [];
-  const none = lines.length === 0 ? ["There is no delta to compare with a limit you may see"] : [];
+  const none = lines.length + within === 0 ? ["There is no delta to compare with a limit you may see"] : [];
   find("limits-notes").textContent = [...none, ...notes, ...age].map((each) => `${each}.`).join(" ");
 }

@@ -3,6 +3,7 @@ import { find, make, monthName, signed } from "./elements.js";
 import { copy, keep, moved, open, page, pages, remove } from "./pages.js";
 
 let data = null; // What the server last sent
+let inside = new Map(); // Its lines, by the path of the line they are under
 let held = null; // What is being dragged: { kind, name }
 
 function button(text, key, action, { label, pressed, disabled = false } = {}) {
@@ -73,11 +74,10 @@ function cell(sum, line) {
 // The lines under one line, in the trader's order; any that are new come last
 function under(parent) {
   const depth = parent.length;
-  const lines = data.lines.filter(
-    ({ path }) => path.length === depth + 1 && parent.every((name, at) => name === path[at]),
-  );
+  const lines = [...(inside.get(JSON.stringify(parent)) ?? [])];
   const order = page().order[JSON.stringify([data.rows.slice(0, depth + 1), parent])] ?? [];
-  const rank = ({ path }) => (order.includes(path[depth]) ? order.indexOf(path[depth]) : order.length);
+  const places = new Map(order.map((name, at) => [name, at]));
+  const rank = ({ path }) => places.get(path[depth]) ?? order.length;
   return lines.sort((a, b) => rank(a) - rank(b));
 }
 
@@ -117,7 +117,7 @@ function rowsUnder(parent) {
     const head = make("th", { scope: "row" }, title);
     draggable(head, `row ${place}`, name, move);
     const row = make("tr", {}, head, cell(total, line), ...line.cells.map((sum) => cell(sum, line)));
-    return [row, ...(shut ? [] : rowsUnder(path))];
+    return [row, ...(shut || depth + 1 === data.rows.length ? [] : rowsUnder(path))];
   });
 }
 
@@ -137,6 +137,12 @@ function drawGrid() {
 export function showPosition(position, riskAsOf) {
   const first = data === null;
   data = position;
+  inside = new Map();
+  for (const line of data.lines) {
+    const parent = JSON.stringify(line.path.slice(0, -1));
+    if (!inside.has(parent)) inside.set(parent, []);
+    inside.get(parent).push(line);
+  }
   if (first) drawControls();
   const age = riskAsOf && ` The oldest figure is from ${new Date(riskAsOf).toLocaleString("en-GB")}.`;
   find("means").textContent = `${position.means} Months that are over are not shown.${age}`;

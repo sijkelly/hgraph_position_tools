@@ -138,6 +138,18 @@ been processed yet, and the ETRM may refuse them.
   says more, and what to ask the customer's Kafka team for.
 - Only one copy may write to a deals file.
 
+## How large a book
+
+Tried with made-up deals on a cloud computer with 4 processors, with a new deal arriving each second:
+
+| Open deals | 30 traders, each seeing their own deals | 3 more, seeing the whole book |
+|---|---|---|
+| 10,000 | 0.03 s for an answer | 0.3 s |
+| 50,000 | 0.9 s | 8 s |
+
+Drawing comes on top of that. With 10,000 deals, one person who sees the whole book waits up to 1 s after most changes to a
+page, and 3 s if it lists every deal. A new deal is read on its own, without reading the rest of the file again.
+
 ## Not covered yet
 
 - Other figures, such as rho or today's profit alone, and limits on anything but delta
